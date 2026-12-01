@@ -1,0 +1,80 @@
+'use strict';
+const $=id=>document.getElementById(id);
+let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,errors:[]},limit=24,imageURL=null;
+const count=v=>Number.isFinite(v)?String(v):'未確認';
+const jst=v=>{const d=new Date(v??'');return Number.isFinite(+d)?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'}).format(d)+' JST':'未確認'};
+function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n}
+function add(parent,...nodes){parent.append(...nodes);return parent}
+function panel(title){return add(el('div',null,'panel'),el('h3',title))}
+function row(a,b){return add(el('div',null,'row'),el('span',a),el('span',b))}
+function link(text,url){const a=el('a',text);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a}
+function metric(label,v,sub){return add(el('div',null,'metric'),el('small',label),el('strong',v,'accent'),el('small',sub))}
+function pathURL(repo,endpoint){if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))throw new Error('リポジトリ形式を確認してください');return 'https://api.github.com/repos/'+repo.split('/').map(encodeURIComponent).join('/')+'/'+endpoint}
+async function request(s,endpoint,raw=false){
+ const res=await fetch(pathURL(s.repo,endpoint),{method:'GET',headers:{Authorization:'Bearer '+s.token,Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},cache:'no-store',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout?AbortSignal.timeout(25000):undefined});
+ if(!res.ok)throw new Error(({401:'認証エラー（有効期限を確認）',403:'アクセス制限・権限不足',404:'未作成または権限不足',429:'API利用制限'})[res.status]??('HTTP '+res.status));
+ return raw?res.arrayBuffer():res.json();
+}
+async function file(s,path){const r=await request(s,'contents/'+path+'?ref=main',true);return JSON.parse(new TextDecoder().decode(r))}
+function validSession(s){return s===session}
+function setBusy(on){busy=on;$('refresh').disabled=on||!session;$('connectForm').querySelector('button').disabled=on}
+function showConnected(on){$('login').hidden=on;$('app').hidden=!on;$('nav').hidden=!on;$('refresh').disabled=!on||busy}
+async function refresh(){
+ if(!session||busy)return;const s=session;setBusy(true);$('status').textContent='GitHubから読み取り中…';
+ const jobs=[['audit',file(s,'state/latest.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')]];
+ try{
+ const results=await Promise.allSettled(jobs.map(x=>x[1]));
+ if(!validSession(s))return;
+ view={audit:null,captures:null,validation:null,runs:null,errors:[]};
+ results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
+ $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
+ $('connectedRepo').textContent=s.repo;render();
+ }finally{if(validSession(s))setBusy(false)}
+}
+function render(){
+ const a=view.audit,c=view.captures,p=a?.physical?.counts??{},last=c?.last_run,summary=$('summary');summary.replaceChildren();
+ const stamps=add(el('div',null,'panel'),el('span','N3 80%　/　N4 20%','pill'),el('p','監査：'+jst(a?.finished_jst),'statusline'),el('p','画像：'+jst(last?.finished_utc),'statusline'));
+ add(summary,stamps,add(el('div',null,'grid'),metric('履歴データ',count(a?.history_pairs),'対象 2493回'),metric('保存画像',count(c?.images?.length),'監査済み '+count(a?.verified_reacquired_images)),metric('履歴欠測',count(a?.history_missing),'公式未照合とは別'),metric('同期原因の証拠',a?count((p['3']?.cause_evidence??0)+(p['4']?.cause_evidence??0)):'未確認','物理実証のみ')));
+ const verify=panel('公式照合・移管状況');add(verify,row('N3 公式一致',count(a?.official_matched?.['3'])+' / 2493'),row('N4 公式一致',count(a?.official_matched?.['4'])+' / 2493'),row('最新二次情報 N3',count(a?.secondary_latest?.latest?.['3'])),row('最新二次情報 N4',count(a?.secondary_latest?.latest?.['4'])),row('V23原本',a?.v23_original_recovered===true?'回収済み':a?'未回収':'未確認'));
+ for(const x of a?.attempts??[])verify.append(el('p',(x.name??'取得')+'：'+(x.status??'未確認')+' '+(x.error??x.reason??''),'warn'));
+ for(const x of last?.attempts??[])verify.append(el('p','映像 第'+x.draw+'回：'+(x.status??'未確認')+' ／ '+count(x.saved)+'枚 '+(x.error??''),'muted'));
+ for(const e of view.errors)verify.append(el('p',e,'warn'));summary.append(verify);
+ const physical=$('physical');physical.replaceChildren(el('h2','物理観測'));
+ for(const g of ['3','4']){const x=p[g]??{},card=panel('N'+g);for(const [label,key] of [['全盤通過候補','all_board_candidates'],['連続観測候補','continuous_candidates'],['物理適格','physically_qualified_pairs'],['同期原因の証拠','cause_evidence'],['要再確認','recheck']])card.append(row(label,count(x[key])));physical.append(card)}
+ physical.append(el('p','画像の保存は観測候補であり、同期原因や予測優位性の実証ではありません。','muted'));
+ const filter=$('drawFilter'),old=filter.value;filter.replaceChildren(new Option('すべて',''));for(const d of [...new Set((c?.images??[]).map(x=>x.draw))].sort((a,b)=>b-a))filter.add(new Option('第'+d+'回',d));if([...filter.options].some(o=>o.value===old))filter.value=old;
+ renderImages();renderStats();renderRuns();
+}
+function renderImages(){
+ const images=$('images');images.replaceChildren();const all=[...(view.captures?.images??[])].filter(x=>!$('drawFilter').value||String(x.draw)===$('drawFilter').value).sort((a,b)=>b.draw-a.draw);
+ if(!all.length)images.append(el('p',view.captures?'画像がありません。':'画像情報未取得。','muted'));
+ for(const x of all.slice(0,limit)){const b=el('button',null,'imageRow');b.type='button';b.append(add(el('div'),el('strong','第'+x.draw+'回'),el('small',(x.game??'未分類')+' / '+(x.stage??'未分類'))),el('span','見る ›','accent'));b.addEventListener('click',()=>openImage(x));images.append(b)}
+ $('more').hidden=all.length<=limit;
+}
+async function openImage(x){
+ const s=session,id=++epoch;const detail=$('detail'),body=$('detailBody');$('detailTitle').textContent='第'+x.draw+'回';body.replaceChildren(el('p','取得・ハッシュ検査中…'));if(!detail.open)detail.showModal();
+ try{
+ if(!s||!/^physical\/captures\/[A-Za-z0-9_.-]+$/.test(x.path)||x.path.includes('..'))throw Error('画像パス不正');
+ const raw=await request(s,'contents/'+x.path+'?ref=main',true);
+ const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),b=>b.toString(16).padStart(2,'0')).join('');
+ if(sha!==String(x.sha256).toLowerCase())throw Error('SHA-256不一致');
+ if(!validSession(s)||epoch!==id||!detail.open)return;
+ if(imageURL)URL.revokeObjectURL(imageURL);
+ imageURL=URL.createObjectURL(new Blob([raw],{type:x.path.endsWith('.png')?'image/png':'image/jpeg'}));const img=el('img');img.src=imageURL;img.alt='抽せん観測候補画像';body.replaceChildren(img,el('p','SHA-256一致','accent'),el('p','保存画像・物理未認定','muted'));
+ }catch(e){if(epoch===id&&detail.open)body.replaceChildren(el('p',e.message,'warn'))}
+}
+function renderStats(){
+ const root=$('statistics');root.replaceChildren(el('h2','統計検証'));const v=view.validation;
+ const card=panel('過去500回の事後検証');card.append(el('p','検証時刻：'+jst(v?.completed_jst),'muted'));
+ const rates=new Map();for(const line of v?.metrics??[]){const m=line.match(/^N([34]) (\w+) n (\d+) board rate \[([^\]]+)\] top10 ([\d.]+) loss ([\d.]+)/);if(m)rates.set(m[1]+m[2],{n:Number(m[3]),board:m[4].split(',').map(Number),rate:100*Number(m[5]),loss:Number(m[6])})}
+ const table=el('table'),thead=el('thead'),tbody=el('tbody');thead.append(add(el('tr'),el('th','モデル'),el('th','N3'),el('th','N4')));for(const [k,name] of [['uniform','均等'],['frequency','頻度'],['transition','遷移'],['mix','混合']])tbody.append(add(el('tr'),el('td',name),...['3','4'].map(g=>el('td',rates.has(g+k)?rates.get(g+k).rate.toFixed(2)+'%':'未確認'))));table.append(thead,tbody);card.append(table,el('p','10候補の完全一致率。事前予測ではありません。','muted'));root.append(card);
+ for(const g of ['3','4']){const card=panel('N'+g+' 混合モデル・各盤');const x=rates.get(g+'mix');if(x){x.board.forEach((v,i)=>{const value=v*100,progress=el('progress');progress.max=15;progress.value=Math.min(15,value);card.append(row('盤 '+(i+1),value.toFixed(1)+'% / 15%'),add(el('div',null,'bar'),progress))})}else card.append(el('p','未確認','muted'));root.append(card)}
+ root.append(el('p','予測優位性は未実証。表示値は保存済み基準検証の結果です。','muted'));
+}
+function renderRuns(){const root=$('runs');root.replaceChildren();for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!root.childNodes.length)root.append(el('p','実行履歴未取得','muted'))}
+$('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0)});
+$('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
