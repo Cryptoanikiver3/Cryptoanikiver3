@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,predictions:null,errors:[]},limit=24,imageURL=null;
+let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,errors:[]},limit=24,imageURL=null;
 const count=v=>Number.isFinite(v)?String(v):'未確認';
 const jst=v=>{const d=new Date(v??'');return Number.isFinite(+d)?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'}).format(d)+' JST':'未確認'};
 function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n}
@@ -21,11 +21,11 @@ function setBusy(on){busy=on;$('refresh').disabled=on||!session;$('connectForm')
 function showConnected(on){$('login').hidden=on;$('app').hidden=!on;$('nav').hidden=!on;$('refresh').disabled=!on||busy}
 async function refresh(){
  if(!session||busy)return;const s=session;setBusy(true);$('status').textContent='GitHubから読み取り中…';
- const jobs=[['audit',file(s,'state/latest.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['predictions',file(s,'state/predictions.json')]];
+ const jobs=[['audit',file(s,'state/latest.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['predictions',file(s,'state/predictions.json')],['engine',file(s,'state/engine_latest.json')]];
  try{
  const results=await Promise.allSettled(jobs.map(x=>x[1]));
  if(!validSession(s))return;
- view={audit:null,captures:null,validation:null,runs:null,predictions:null,errors:[]};
+ view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,errors:[]};
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
  $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
  $('connectedRepo').textContent=s.repo;render();
@@ -65,6 +65,7 @@ async function openImage(x){
 }
 function renderStats(){
  const root=$('statistics');root.replaceChildren(el('h2','統計検証'));const v=view.validation;
+ const eng=view.engine;const pdca=panel('自動モデル改善（PDCA）');pdca.append(row('バージョン',eng?.version??'未取得'),row('更新',jst(eng?.updated_jst)));for(const g of ['3','4']){const x=eng?.games?.[g],p=eng?.plan?.games?.[g];pdca.append(el('h3','N'+g),row('現行モデル',x?.active_model??'未確認'),row('検証候補',x?.challenger_model??'未確認'),row('公式事前照合',count(x?.n)+' / '+count(x?.required)),row('採用判定',({collecting:'検証中',retain:'現行維持',promote:'採用条件達成'})[x?.decision]??'未確認'));if(p?.development){const items=Object.entries(p.development).sort((a,b)=>a[1].loss-b[1].loss);const d=el('details');d.append(el('summary','過去1493回のモデル比較'));for(const [name,m] of items)d.append(row(name,Number(m.loss).toFixed(5)+' / '+(100*m.rate).toFixed(2)+'%'));pdca.append(d)}}pdca.append(el('p','過去比較は事後検証。独立した公式事前検証で優位性が確認されるまで現行モデルを維持します。','muted'));root.append(pdca);
  const card=panel('過去500回の事後検証');card.append(el('p','検証時刻：'+jst(v?.completed_jst),'muted'));
  const rates=new Map();for(const line of v?.metrics??[]){const m=line.match(/^N([34]) (\w+) n (\d+) board rate \[([^\]]+)\] top10 ([\d.]+) loss ([\d.]+)/);if(m)rates.set(m[1]+m[2],{n:Number(m[3]),board:m[4].split(',').map(Number),rate:100*Number(m[5]),loss:Number(m[6])})}
  const table=el('table'),thead=el('thead'),tbody=el('tbody');thead.append(add(el('tr'),el('th','モデル'),el('th','N3'),el('th','N4')));for(const [k,name] of [['uniform','均等'],['frequency','頻度'],['transition','遷移'],['mix','混合']])tbody.append(add(el('tr'),el('td',name),...['3','4'].map(g=>el('td',rates.has(g+k)?rates.get(g+k).rate.toFixed(2)+'%':'未確認'))));table.append(thead,tbody);card.append(table,el('p','10候補の完全一致率。事前予測ではありません。','muted'));root.append(card);
@@ -90,7 +91,7 @@ function renderForecast(){
 }
 function renderRuns(){const root=$('runs');root.replaceChildren();for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!root.childNodes.length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0)});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
