@@ -46,7 +46,7 @@ function healthCard(){
  const valid=e?.version==='pdca-v3-autonomous'&&e?.policy_valid===true;
  const failure=run?.status==='completed'&&run?.conclusion!=='success';
  const state=!e?'研究状態未取得':!valid?'旧版・停止・方針未確認':failure?'最新研究実行に異常':stale?'研究更新の遅延・時刻未確認':run?.status==='in_progress'||run?.status==='queued'?'研究実行中':'最新保存状態を確認';
- card.append(el('p',state,valid&&!stale&&!failure?'accent':'warn'),row('研究更新',jst(e?.updated_jst)),row('次回予定','毎時03分 JST（遅延あり）'),row('最新Actions',run?run.status==='completed'?(run.conclusion??'不明'):run.status:'未取得'),row('採用方針',valid?'有効':'未確認・停止'),row('物理予測適格',count(p?.predictive_eligible)));
+ card.append(el('p',state,valid&&!stale&&!failure?'accent':'warn'),row('研究更新',jst(e?.updated_jst)),row('次回予定','毎時13分 JST（18時台のみ03分・遅延あり）'),row('最新Actions',run?run.status==='completed'?(run.conclusion??'不明'):run.status:'未取得'),row('採用方針',valid?'有効':'未確認・停止'),row('物理予測適格',count(p?.predictive_eligible)));
  for(const g of ['3','4']){const x=e?.games?.[g];card.append(el('h3','N'+g+' ／ 第'+count(x?.generation)+'世代'),row('採用',modelName(x?.active_model)),row('挑戦',modelName(x?.challenger_model)),progressLine('独立検証',count(x?.n)+' / '+count(x?.required)+'回',x?.n,x?.required),row('挑戦モデル10候補一致率',percent(x?.challenger?.rate)),row('判定',decisionLabel(x?.decision)))}
  card.append(el('p','独立評価0回は未評価。実行成功や過去の診断値は当せん予測の実証ではありません。','muted'));return card;
 }
