@@ -94,4 +94,6 @@ $('refresh').addEventListener('click',refresh);$('disconnect').addEventListener(
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0)});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
+// Refresh while the authenticated app remains visible, never in the background.
+setInterval(()=>{if(!document.hidden&&session)refresh()},300000);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
