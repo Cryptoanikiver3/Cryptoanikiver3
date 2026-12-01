@@ -1,0 +1,35 @@
+name: PWA smoke test
+on:
+  push:
+    paths:
+      - 'docs/**'
+      - 'tests/pwa-smoke.cjs'
+      - '.github/workflows/pwa-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate static assets
+        run: |
+          node --check docs/app.js
+          node --check docs/sw.js
+          python - <<'PY'
+          import json,pathlib
+          p=pathlib.Path('docs')
+          m=json.loads((p/'manifest.webmanifest').read_text())
+          assert m['display']=='standalone'
+          assert all((p/x['src']).is_file() for x in m['icons'])
+          assert b'\x89PNG\r\n\x1a\n'==(p/'icon-180.png').read_bytes()[:8]
+          assert 'github_pat_' not in (p/'app.js').read_text()
+          print('PASS: manifest and icons')
+          PY
+      - name: Mobile browser smoke test
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.51.1
+          python -m http.server 8765 --bind 127.0.0.1 --directory docs > /tmp/pwa-server.log 2>&1 &
+          node tests/pwa-smoke.cjs
