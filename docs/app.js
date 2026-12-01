@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,errors:[]},limit=24,imageURL=null;
+let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,errors:[]},limit=24,imageURL=null;
 const count=v=>Number.isFinite(v)?String(v):'未確認';
 const jst=v=>{const d=new Date(v??'');return Number.isFinite(+d)?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'}).format(d)+' JST':'未確認'};
 function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n}
@@ -21,11 +21,11 @@ function setBusy(on){busy=on;$('refresh').disabled=on||!session;$('connectForm')
 function showConnected(on){$('login').hidden=on;$('app').hidden=!on;$('nav').hidden=!on;$('refresh').disabled=!on||busy}
 async function refresh(){
  if(!session||busy)return;const s=session;setBusy(true);$('status').textContent='GitHubから読み取り中…';
- const jobs=[['audit',file(s,'state/latest.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['predictions',file(s,'state/predictions.json')],['engine',file(s,'state/engine_latest.json')]];
+ const jobs=[['audit',file(s,'state/latest.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['predictions',file(s,'state/predictions.json')],['engine',file(s,'state/engine_latest.json')],['vision',file(s,'physical/vision/latest.json')]];
  try{
  const results=await Promise.allSettled(jobs.map(x=>x[1]));
  if(!validSession(s))return;
- view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,errors:[]};
+ view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,errors:[]};
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
  $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
  $('connectedRepo').textContent=s.repo;render();
@@ -45,7 +45,8 @@ function render(){
  const filter=$('drawFilter'),old=filter.value;filter.replaceChildren(new Option('すべて',''));for(const d of [...new Set((c?.images??[]).map(x=>x.draw))].sort((a,b)=>b-a))filter.add(new Option('第'+d+'回',d));if([...filter.options].some(o=>o.value===old))filter.value=old;
  renderImages();renderStats();renderRuns();renderForecast();
 }
-function renderImages(){
+function renderVision(){const root=$('visionSummary');if(!root)return;root.replaceChildren();const v=view.vision;const card=panel('画像認識・盤面位相');const c=v?.counts;card.append(row('解析時刻',jst(v?.updated_utc)),row('解析画像',count(c?.images)),row('全景候補',count(c?.wide)),row('盤面照合候補',count(c?.template_candidates)),row('数字ラベル候補',count(c?.digit_labeled_candidates)),row('保留判定',count(c?.abstain)),row('端点位相比較',count(v?.endpoint_comparisons?.length)),row('物理適格',count(v?.physical_qualified)));const d=el('details');d.append(el('summary','直近の盤面照合候補'));for(const f of (v?.frames??[]).filter(x=>x.boards?.some(b=>b.status==='template_candidate')&&!x.is_reference).slice(0,8)){d.append(el('p','第'+f.draw+'回 '+Number(f.sample_seconds??0).toFixed(2)+'秒'));for(const b of f.boards.filter(x=>x.status==='template_candidate'))d.append(row('位置'+b.position+'／参照盤'+b.reference_disc,String(b.relative_clockwise_deg)+'°'))}card.append(d,el('p','候補は画像上の模様・相対角度。個体番号・校正済み角度・速度・抽せん段階は未確定。予想には未使用。','muted'));root.append(card)}
+function renderImages(){renderVision();
  const images=$('images');images.replaceChildren();const all=[...(view.captures?.images??[])].filter(x=>!$('drawFilter').value||String(x.draw)===$('drawFilter').value).sort((a,b)=>b.draw-a.draw);
  if(!all.length)images.append(el('p',view.captures?'画像がありません。':'画像情報未取得。','muted'));
  for(const x of all.slice(0,limit)){const b=el('button',null,'imageRow');b.type='button';b.append(add(el('div'),el('strong','第'+x.draw+'回'),el('small',(x.game??'未分類')+' / '+(x.stage??'未分類'))),el('span','見る ›','accent'));b.addEventListener('click',()=>openImage(x));images.append(b)}
@@ -91,7 +92,7 @@ function renderForecast(){
 }
 function renderRuns(){const root=$('runs');root.replaceChildren();for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!root.childNodes.length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0)});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
