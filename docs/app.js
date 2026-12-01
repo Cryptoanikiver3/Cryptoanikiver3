@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,errors:[]},limit=24,imageURL=null;
+let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,predictions:null,errors:[]},limit=24,imageURL=null;
 const count=v=>Number.isFinite(v)?String(v):'未確認';
 const jst=v=>{const d=new Date(v??'');return Number.isFinite(+d)?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'}).format(d)+' JST':'未確認'};
 function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n}
@@ -21,11 +21,11 @@ function setBusy(on){busy=on;$('refresh').disabled=on||!session;$('connectForm')
 function showConnected(on){$('login').hidden=on;$('app').hidden=!on;$('nav').hidden=!on;$('refresh').disabled=!on||busy}
 async function refresh(){
  if(!session||busy)return;const s=session;setBusy(true);$('status').textContent='GitHubから読み取り中…';
- const jobs=[['audit',file(s,'state/latest.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')]];
+ const jobs=[['audit',file(s,'state/latest.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['predictions',file(s,'state/predictions.json')]];
  try{
  const results=await Promise.allSettled(jobs.map(x=>x[1]));
  if(!validSession(s))return;
- view={audit:null,captures:null,validation:null,runs:null,errors:[]};
+ view={audit:null,captures:null,validation:null,runs:null,predictions:null,errors:[]};
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
  $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
  $('connectedRepo').textContent=s.repo;render();
@@ -43,7 +43,7 @@ function render(){
  for(const g of ['3','4']){const x=p[g]??{},card=panel('N'+g);for(const [label,key] of [['全盤通過候補','all_board_candidates'],['連続観測候補','continuous_candidates'],['物理適格','physically_qualified_pairs'],['同期原因の証拠','cause_evidence'],['要再確認','recheck']])card.append(row(label,count(x[key])));physical.append(card)}
  physical.append(el('p','画像の保存は観測候補であり、同期原因や予測優位性の実証ではありません。','muted'));
  const filter=$('drawFilter'),old=filter.value;filter.replaceChildren(new Option('すべて',''));for(const d of [...new Set((c?.images??[]).map(x=>x.draw))].sort((a,b)=>b-a))filter.add(new Option('第'+d+'回',d));if([...filter.options].some(o=>o.value===old))filter.value=old;
- renderImages();renderStats();renderRuns();
+ renderImages();renderStats();renderRuns();renderForecast();
 }
 function renderImages(){
  const images=$('images');images.replaceChildren();const all=[...(view.captures?.images??[])].filter(x=>!$('drawFilter').value||String(x.draw)===$('drawFilter').value).sort((a,b)=>b.draw-a.draw);
@@ -71,9 +71,26 @@ function renderStats(){
  for(const g of ['3','4']){const card=panel('N'+g+' 混合モデル・各盤');const x=rates.get(g+'mix');if(x){x.board.forEach((v,i)=>{const value=v*100,progress=el('progress');progress.max=15;progress.value=Math.min(15,value);card.append(row('盤 '+(i+1),value.toFixed(1)+'% / 15%'),add(el('div',null,'bar'),progress))})}else card.append(el('p','未確認','muted'));root.append(card)}
  root.append(el('p','予測優位性は未実証。表示値は保存済み基準検証の結果です。','muted'));
 }
+function renderForecast(){
+ const root=$('forecast');root.replaceChildren(el('h2','研究予想'));const p=view.predictions;
+ root.append(el('p','GitHub保存済みの研究候補。購入推奨ではなく、予測優位性は未実証です。','muted'));
+ if(!p){root.append(el('p','予想データ未取得。更新を押してください。','warn'));return}
+ const current=p.current,f=current?.forecast;
+ const status=({frozen_pre_draw:'抽せん前固定',awaiting_result:'結果待ち',historical:'過去の固定候補',waiting_for_data:'データ待ち'})[p.status]??'未確認';
+ root.append(row('更新時刻',jst(p.updated_jst)),row('学習用最新回',count(p.latest_complete_draw)),row('状態',status));
+ if(p.reason)root.append(el('p','新規生成保留：'+p.reason,'warn'));
+ if(f){
+ const card=panel('第'+f.draw+'回');card.append(row('固定時刻',jst(f.generated_jst)),row('抽せん日（予定）',f.draw_date_estimate??'未確認'),row('固定締切',jst(f.cutoff_jst)),row('学習回数',count(f.training_draws)),el('p',f.model??'モデル未確認','muted'),el('p','物理観測未反映・固定済み候補は上書きしません。','muted'));
+ const active=p.status==='frozen_pre_draw'&&Date.now()<Date.parse(f.cutoff_jst);
+ card.append(el('p',active?'抽せん前の研究候補':'過去候補／結果待ち（最新予想として扱わない）',active?'accent':'warn'));
+ const grid=el('div',null,'grid');for(const g of ['3','4']){const game=f.games?.[g],res=current.results?.[g],box=panel('N'+g);for(const [i,n] of (game?.candidates??[]).entries())box.append(row(String(i+1).padStart(2,'0'),n));if(!game?.candidates?.length)box.append(el('p','候補未確認','muted'));if(res?.actual)box.append(row('当せん番号',res.actual),row('10候補照合',res.hit10===true?'一致':'不一致'),row('結果の区分',res.status==='official_scored'?'公式・銀行公表で照合':'暫定／事後'));else box.append(el('p',res?.status==='conflict'?'結果に不一致あり':'結果未取得','muted'));grid.append(box)}card.append(grid);root.append(card);
+ }else root.append(el('p','固定済み候補はありません。','warn'));
+ const stats=panel('抽せん前固定の検証');for(const g of ['3','4']){const s=p.prospective_stats?.[g];stats.append(row('N'+g+' 照合済み',count(s?.official_scored)+'回'),row('N'+g+' 10候補一致率',s?.official_scored>0?(100*s.hit10/s.official_scored).toFixed(2)+'%':'未評価'),row('N'+g+' 暫定照合',count(s?.provisional_scored)+'回'))}root.append(stats);
+ const history=panel('保存済み予想履歴（直近30回）');for(const h of [...(p.history??[])].reverse()){const d=h.forecast?.draw;if(!Number.isInteger(d))continue;const detail=el('details');detail.append(el('summary','第'+d+'回 '+jst(h.forecast?.generated_jst)));for(const g of ['3','4']){detail.append(el('p','N'+g+'：'+(h.forecast?.games?.[g]?.candidates??[]).join(' ')));const r=h.results?.[g];if(r?.actual)detail.append(el('p','結果 '+r.actual+' ／ '+r.status,'muted'))}history.append(detail)}root.append(history);
+}
 function renderRuns(){const root=$('runs');root.replaceChildren();for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!root.childNodes.length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0)});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
