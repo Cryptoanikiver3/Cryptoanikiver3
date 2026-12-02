@@ -158,7 +158,49 @@ function renderForecast(){
  const stats=panel('初回固定候補の検証（改訂と分離）');for(const g of ['3','4']){const s=p.prospective_stats?.[g];stats.append(row('N'+g+' 照合済み',count(s?.official_scored)+'回'),row('N'+g+' 10候補一致率',s?.official_scored>0?(100*s.hit10/s.official_scored).toFixed(2)+'%':'未評価'),row('N'+g+' 暫定照合',count(s?.provisional_scored)+'回'))}root.append(stats);
  const history=panel('保存済み予想履歴（直近30回）');for(const h of [...(p.history??[])].reverse()){const d=h.forecast?.draw;if(!Number.isInteger(d))continue;const detail=el('details');detail.append(el('summary','第'+d+'回 '+jst(h.forecast?.generated_jst)));for(const g of ['3','4']){detail.append(el('p','N'+g+'：'+(h.forecast?.games?.[g]?.candidates??[]).join(' ')));const r=h.results?.[g];if(r?.actual)detail.append(el('p','結果 '+r.actual+' ／ '+r.status,'muted'))}history.append(detail)}root.append(history);
 }
-function renderRuns(){const root=$('runs');root.replaceChildren();for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!root.childNodes.length)root.append(el('p','実行履歴未取得','muted'))}
+async function diagnoseRunPages(read,status){
+ const items=new Map();let total=null;
+ for(let page=1;page<=20;page++){
+  const q='actions/runs?per_page=100&page='+page+(status?'&status='+encodeURIComponent(status):'');
+  const d=await read(q);
+  if(!Number.isSafeInteger(d?.total_count)||d.total_count<0||!Array.isArray(d.workflow_runs))throw Error('応答形式不正');
+  if(total===null)total=d.total_count;
+  if(total!==d.total_count)throw Error('ページ間の件数変動');
+  for(const x of d.workflow_runs){if(!Number.isSafeInteger(x.id)||items.has(x.id))throw Error('ID欠落・重複');items.set(x.id,x.status)}
+  if(items.size>=total||d.workflow_runs.length<100)break;
+ }
+ const mismatch=items.size!==total||[...items.values()].some(x=>typeof x!=='string'||(status&&x!==status));
+ return {total,rows:items.size,consistent:!mismatch,active:[...items].filter(x=>x[1]!=='completed').map(x=>({id:x[0],status:x[1]}))};
+}
+async function runApiDiagnostic(read){
+ const results={};
+ for(const key of ['all','in_progress','queued','waiting','requested','pending']){
+  try{results[key]=await diagnoseRunPages(read,key==='all'?null:key)}catch(e){results[key]={error:e.message,consistent:false}}
+ }
+ const a=results.all,states=['in_progress','queued','waiting','requested','pending'];
+ const coherent=a.consistent&&states.every(k=>results[k].consistent&&results[k].total===a.active.filter(x=>x.status===k).length&&results[k].active.every(x=>a.active.some(y=>x.id===y.id&&x.status===y.status)))&&a.active.every(x=>states.includes(x.status));
+ return {results,coherent,clear:coherent&&a.active.length===0};
+}
+function apiDiagnosticCard(){
+ const card=panel('GitHub直接API診断（読み取り専用）'),button=el('button','実行中ジョブの整合性を確認','outline'),out=el('div');
+ button.type='button';card.append(el('p','GitHub APIをこの端末から直接照会します。研究の起動・変更はしません。','muted'),button,out);
+ button.addEventListener('click',async()=>{
+  const sess=session;if(!sess||button.disabled)return;
+  button.disabled=true;out.replaceChildren(el('p','照会中…'));
+  try{
+   const d=await runApiDiagnostic(q=>request(sess,q));
+   if(!validSession(sess))return;
+   out.replaceChildren(row('取得時刻',jst(new Date().toISOString())),row('整合性',d.coherent?'一致':'不一致・取得不能'),row('実行中判定',d.clear?'照会時点でなし':'安全判定不可／稼働あり'));
+   for(const [key,v] of Object.entries(d.results)){
+    out.append(row(key,v.error?'取得失敗：'+v.error:v.total+'件 / 明細 '+v.rows+'件'));
+    for(const a of v.active??[])out.append(row(String(a.id),a.status));
+   }
+   out.append(el('p','この結果は端末での診断です。無人監視の代替起動許可には使用しません。','muted'));
+  }catch(e){if(validSession(sess))out.replaceChildren(el('p',e.message,'warn'))}finally{button.disabled=false}
+ });
+ return card;
+}
+function renderRuns(){const root=$('runs');root.replaceChildren(apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
 $('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0)});
