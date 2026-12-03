@@ -12,7 +12,7 @@ function metric(label,v,sub){return add(el('div',null,'metric'),el('small',label
 function pathURL(repo,endpoint){if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo))throw new Error('リポジトリ形式を確認してください');return 'https://api.github.com/repos/'+repo.split('/').map(encodeURIComponent).join('/')+'/'+endpoint}
 async function request(s,endpoint,raw=false){
  const res=await fetch(pathURL(s.repo,endpoint),{method:'GET',headers:{Authorization:'Bearer '+s.token,Accept:raw?'application/vnd.github.raw+json':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},cache:'no-store',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout?AbortSignal.timeout(25000):undefined});
- if(!res.ok)throw new Error(({401:'認証エラー（有効期限を確認）',403:'アクセス制限・権限不足',404:'未作成または権限不足',429:'API利用制限'})[res.status]??('HTTP '+res.status));
+ if(!res.ok)throw Object.assign(new Error(({401:'認証エラー（有効期限を確認）',403:'アクセス制限・権限不足',404:'未作成または権限不足',429:'API利用制限'})[res.status]??('HTTP '+res.status)),{status:res.status});
  return raw?res.arrayBuffer():res.json();
 }
 async function file(s,path){const r=await request(s,'contents/'+path+'?ref=main',true);return JSON.parse(new TextDecoder().decode(r))}
@@ -29,7 +29,7 @@ async function refresh(){
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
  $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
  $('connectedRepo').textContent=s.repo;render();
- if(!$('predictions').hidden)void refreshPairs();
+ if(!$('predictions').hidden){void refreshPairs();void refreshRehearsal();}
  }finally{if(validSession(s))setBusy(false)}
 }
 
@@ -245,6 +245,103 @@ async function refreshPairs(){
  }catch(e){if(validSession(s)&&generation===pairEpoch){pairState={reason:'当回の固定候補は未確認：'+String(e?.message??'取得失敗')};renderPairs()}}
 }
 
+
+const REHEARSAL_PLAN='3bf8eb4ac7bd862e1e8aa57df16df97bda608978';
+const REHEARSAL_SOURCE='https://www.hpfree.com/numbers/rehearsal.html';
+const REHEARSAL_RECEIPT='n3-rehearsal-web-1';
+let rehearsalState=null,rehearsalEpoch=0,rehearsalLoading=false,rehearsalTimer=0;
+function rehearsalDate(now){
+ return new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));
+}
+function rehearsalSlot(a,p,now){
+ const f=p?.current?.forecast,last=a?.latest_dual_bank?.['3'],target=last+1,date=f?.draw_date_estimate;
+ if(!Number.isSafeInteger(last)||last<7128||target>7628||a?.latest_bank?.['3']!==last||a.bank_source_conflicts!==0||
+    p?.latest_complete_draw!==last||f?.draw!==target||f?.training_last!==last||
+    p?.current?.results?.['3']?.status!=='awaiting_result'||!/^\d{4}-\d{2}-\d{2}$/.test(date??'')||date!==rehearsalDate(now))
+   throw Error('当日の対象回を確認できません');
+ return {target,date,cutoff:Date.parse(date+'T18:20:00+09:00'),earliest:Date.parse(date+'T17:40:00+09:00')};
+}
+async function loadRehearsal(read,now=Date.now()){
+ const head=await read('git/ref/heads/main'),ref=head?.object?.sha;
+ if(!/^[0-9a-f]{40}$/.test(ref??''))throw Error('同じコミットでの照合ができません');
+ const raw=(path,sha)=>read('contents/'+path+'?ref='+sha,true);
+ const obj=(path,sha)=>raw(path,sha).then(x=>JSON.parse(new TextDecoder().decode(x)));
+ const [a,p]=await Promise.all([obj('state/latest.json',ref),obj('state/predictions.json',ref)]);
+ const slot=rehearsalSlot(a,p,now),{target,date,cutoff,earliest}=slot;
+ if(now>=cutoff)return {...slot,reason:'18:20 JST締切：当回の研究候補は表示しません'};
+ if(now<earliest)return {...slot,reason:'当日のリハーサル待ち。取得確認は18:00、未取得なら18:10 JST'};
+ const path='state/n3_rehearsal_web/receipts/'+target+'.json';
+ let atRef;
+ try{atRef=await raw(path,ref)}catch(e){
+   if(e?.status===404)return {...slot,reason:'締切前の取得記録がまだありません'};
+   throw e;
+ }
+ const [cs,plan]=await Promise.all([
+  read('commits?path='+encodeURIComponent(path)+'&sha='+ref+'&per_page=2'),
+  obj('ops/n3_rehearsal_shift_pdca_2026-12-04.json',REHEARSAL_PLAN)
+ ]);
+ if(!Array.isArray(cs)||cs.length!==1||!/^[a-f0-9]{40}$/.test(cs[0]?.sha??''))throw Error('初回の不変保存だけを扱います');
+ const commit=cs[0],frozen=await raw(path,commit.sha);
+ if(!pairEqual(atRef,frozen))throw Error('保存内容の照合不一致');
+ const receipt=JSON.parse(new TextDecoder().decode(frozen)),e=receipt?.evidence;
+ const observed=pairDate(e?.observed_at_utc),committed=pairDate(commit?.commit?.committer?.date),server=Date.parse(e?.source_response_date??'');
+ if(e?.version!==REHEARSAL_RECEIPT||e?.draw!==target||e?.game!==3||e?.date_jst!==date||
+    e?.source_url!==REHEARSAL_SOURCE||e?.plan_ref!==REHEARSAL_PLAN||e?.main_empty!==true||e?.unique_n3_row!==true||!Number.isSafeInteger(e?.source_response_age)||e.source_response_age<0||e.source_response_age>90||!(Math.abs(observed-server)<=180000)||
+    typeof e?.rehearsal!=='string'||!/^\d{3}$/.test(e.rehearsal)||
+    !/^[a-f0-9]{64}$/.test(e.source_body_sha256??'')||await pairDigest(e)!==receipt.evidence_sha256||
+    !(observed>=earliest&&Math.floor(observed/1000)*1000<=committed&&committed<=now&&committed<cutoff))
+   throw Error('締切前の取得・保存条件を確認できません');
+ const table=plan?.frozen_candidate?.lookup;
+ if(plan?.frozen_candidate?.pair!=='left_right'||plan?.shadow?.first_draw!==7129||plan.shadow.last_draw!==7628||
+    typeof table!=='object'||!table||Object.keys(table).length!==100||
+    !Array.from({length:100},(_,i)=>String(i).padStart(2,'0')).every(k=>typeof table[k]==='string'&&/^\d{2}$/.test(table[k])))
+   throw Error('固定ルールに不一致があります');
+ const q=table[e.rehearsal[0]+e.rehearsal[2]];
+ const forecast=pairFormat(Array.from({length:10},(_,i)=>q[0]+i+q[1]),1);
+ return {...slot,observed,committed,forecast,checked:now};
+}
+function renderRehearsal(){
+ const root=$('rehearsalForecast');if(!root)return;
+ const card=panel('N3｜左・右リハーサル研究');
+ card.append(el('p','左・右を固定し中央を流す（10通り）。上の固定予想とは別の研究です。','muted'));
+ const s=rehearsalState,n=Date.now();
+ if(s?.target)card.append(row('対象','第'+s.target+'回'),row('研究の締切','18:20 JST'));
+ if(s?.forecast&&n<s.cutoff&&n-s.checked<90000){
+  card.append(el('strong',s.forecast,'accent'),row('公開元を取得',jst(s.observed)),row('保存照合',jst(s.committed)));
+ }else{
+  let reason=s?.reason??'取得記録を確認していません。';
+  if(s?.cutoff&&n>=s.cutoff)reason='締切を過ぎたため当回候補は非表示';
+  else if(s?.forecast)reason='記録を再確認中。候補は非表示です';
+  card.append(el('p',reason,'warn'));
+ }
+ card.append(row('比較基準（均等）','1%'),el('p','研究用・優位性未実証。締切後や取得できなかった記録は当日の事前採点に使いません。','muted'));
+ const videos=el('details');videos.append(el('summary','映像の確認（予想とは別）'),el('p','本番映像は答え合わせ用。公開時刻と回号が確認できないリハ映像は当日の予想に使用しません。','muted'),link('公式ライブ・録画','https://www.takarakuji-dream.jp/takarakuji/'),el('br'),link('YouTube：過去のN3リハ動画','https://www.youtube.com/watch?v=ypIaAsG0KII'));card.append(videos);
+ root.replaceChildren(card);
+}
+function clearRehearsal(){
+ rehearsalEpoch++;rehearsalLoading=false;rehearsalState=null;
+ clearTimeout(rehearsalTimer);renderRehearsal();
+}
+async function refreshRehearsal(){
+ const s=session;
+ if(!s||rehearsalLoading||$('predictions').hidden)return;
+ if(s.repo.toLowerCase()!==PAIR_REPO){clearRehearsal();return;}
+ const gen=++rehearsalEpoch;rehearsalLoading=true;
+ try{
+  const info=await loadRehearsal((path,raw=false)=>request(s,path,raw));
+  if(!validSession(s)||gen!==rehearsalEpoch)return;
+  rehearsalState=info;clearTimeout(rehearsalTimer);
+  if(info.forecast&&info.cutoff>Date.now()){
+   rehearsalTimer=setTimeout(()=>{renderRehearsal();},Math.min(info.cutoff-Date.now(),90000));
+  }
+  renderRehearsal();
+ }catch(e){
+  if(validSession(s)&&gen===rehearsalEpoch){
+   rehearsalState={reason:'照合できないため候補は非表示：'+String(e?.message??'取得失敗')};renderRehearsal();
+  }
+ }finally{if(validSession(s)&&gen===rehearsalEpoch)rehearsalLoading=false;}
+}
+
 function renderForecast(){
  const root=$('forecast');root.replaceChildren(el('h2','研究予想'));const p=view.predictions;
  root.append(el('p','GitHub保存済みの研究候補。購入推奨ではなく、予測優位性は未実証です。','muted'));
@@ -306,8 +403,8 @@ function apiDiagnosticCard(){
 }
 function renderRuns(){const root=$('runs');root.replaceChildren(apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
-$('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions')void refreshPairs()});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions'){void refreshPairs();void refreshRehearsal()}});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('sourceFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
 // Refresh while the authenticated app remains visible, never in the background.
@@ -320,4 +417,10 @@ setInterval(()=>{
   renderPairs();
  }
 },30000);
+setInterval(()=>{
+ if(document.hidden||!session||$('predictions').hidden)return;
+ const now=Date.now(),dt=rehearsalDate(now),open=Date.parse(dt+'T17:40:00+09:00'),close=Date.parse(dt+'T18:20:00+09:00');
+ if(now>=open&&now<close)void refreshRehearsal();
+ else if(rehearsalState?.forecast)renderRehearsal();
+},45000);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
