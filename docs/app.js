@@ -29,6 +29,7 @@ async function refresh(){
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
  $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
  $('connectedRepo').textContent=s.repo;render();
+ if(!$('predictions').hidden)void refreshPairs();
  }finally{if(validSession(s))setBusy(false)}
 }
 
@@ -141,6 +142,109 @@ function renderStats(){
  for(const g of ['3','4']){const card=panel('N'+g+' 混合モデル・各盤');const x=rates.get(g+'mix');if(x){x.board.forEach((v,i)=>{const value=v*100,progress=el('progress');progress.max=15;progress.value=Math.min(15,value);card.append(row('盤 '+(i+1),value.toFixed(1)+'% / 15%'),add(el('div',null,'bar'),progress))})}else card.append(el('p','未確認','muted'));root.append(card)}
  root.append(el('p','予測優位性は未実証。表示値は保存済み基準検証の結果です。','muted'));
 }
+const PAIR_REPO='cryptoanikiver3/numbers-research';
+const PAIR_ROWS=[['左・中央','A','JA','TA',2],['左・右','B','JB','TB',1],['中央・右','C','JC','TC',0]];
+const PAIR_STUDIES=[['n3_pair_trial','n3-pair-trial-v1','同時頻度'],['n3_pair_transition','n3-pair-transition-v1','2盤遷移']];
+let pairState=null,pairEpoch=0;
+
+function pairFormat(values,free){
+ if(!Array.isArray(values)||values.length!==10||new Set(values).size!==10||values.some(x=>typeof x!=='string'||!/^[0-9]{3}$/.test(x)))throw Error('候補の形式不一致');
+ const first=values[0],wanted=new Set(Array.from({length:10},(_,i)=>first.slice(0,free)+i+first.slice(free+1)));
+ if(values.some(v=>!wanted.has(v)))throw Error('流し10通りが揃っていません');
+ return [...first].map((v,i)=>i===free?'流し':v).join('・');
+}
+function pairCanonical(x){
+ if(Array.isArray(x))return '['+x.map(pairCanonical).join(',')+']';
+ if(x!==null&&typeof x==='object')return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+pairCanonical(x[k])).join(',')+'}';
+ return JSON.stringify(x);
+}
+function pairEqual(a,b){
+ const x=new Uint8Array(a),y=new Uint8Array(b);
+ return x.length===y.length&&x.every((v,i)=>v===y[i]);
+}
+async function pairDigest(plan){
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(pairCanonical(plan)));
+ return [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+function pairDate(value){
+ return typeof value==='string'?Date.parse(value.replace(/\.(\d{3})\d+(?=Z$|[+-]\d{2}:\d{2}$)/,'.$1')):NaN;
+}
+function pairTarget(a,p,now){
+ const last=a?.latest_dual_bank?.['3'],current=p?.current?.forecast,target=last+1;
+ if(!Number.isSafeInteger(last)||last<=0||a?.latest_bank?.['3']!==last||a?.bank_source_conflicts!==0||
+    p?.latest_complete_draw!==last||p?.status!=='frozen_pre_draw'||current?.draw!==target||
+    current?.training_last!==last||p?.current?.results?.['3']?.status!=='awaiting_result')throw Error('次回対象を照合できません');
+ const cutoff=pairDate(current.cutoff_jst);
+ if(!(now<cutoff))throw Error('事前固定期限を経過しました');
+ return {target,last,cutoff};
+}
+async function pairFetchStudy(read,raw,study,ref,target,cutoff,now){
+ const [dir,version]=study,path='state/'+dir+'/frozen/'+target+'.json',planPath='state/'+dir+'/plan.json';
+ const [plan,progress,commits,atRef]=await Promise.all([
+  read('contents/'+planPath+'?ref='+ref,true).then(x=>JSON.parse(new TextDecoder().decode(x))),
+  read('contents/state/'+dir+'/latest.json?ref='+ref,true).then(x=>JSON.parse(new TextDecoder().decode(x))).catch(()=>null),
+  read('commits?path='+encodeURIComponent(path)+'&sha='+ref+'&per_page=2'),
+  raw(path,ref)
+ ]);
+ if(!Array.isArray(commits)||commits.length!==1||!/^[a-f0-9]{40}$/.test(commits[0]?.sha??''))throw Error('不変の固定コミットを確認できません');
+ const c=commits[0],immutable=await raw(path,c.sha);
+ if(!pairEqual(atRef,immutable))throw Error('固定ファイルの照合不一致');
+ const f=JSON.parse(new TextDecoder().decode(immutable)),created=pairDate(plan?.created_utc),generated=pairDate(f?.generated_jst),committed=pairDate(c.commit?.committer?.date);
+ if(f.draw!==target||f.training_last!==target-1||pairDate(f.cutoff_jst)!==cutoff||
+    !(created<generated&&generated<=now&&Math.floor(generated/1000)*1000<=committed&&committed<=now&&committed<cutoff)||
+    !/^[1-9][0-9]*$/.test(String(f.run_id))||!/^[a-f0-9]{64}$/.test(f.history_sha256??'')||
+    plan.version!==version||!Number.isSafeInteger(plan.first_draw)||!Number.isSafeInteger(plan.last_draw)||
+    target<plan.first_draw||target>plan.last_draw||plan.required!==200||await pairDigest(plan)!==f.plan_sha256)throw Error('期限前の固定条件を照合できません');
+ const n=progress?.version===version&&progress?.required===200&&Number.isInteger(progress.scored)&&progress.scored>=0&&progress.scored<=200?progress.scored:null;
+ return {f,n,committed};
+}
+async function loadPairs(read,now=Date.now()){
+ const head=await read('git/ref/heads/main'),ref=head?.object?.sha;
+ if(!/^[a-f0-9]{40}$/.test(ref??''))throw Error('同じコミットでの参照を確認できません');
+ const raw=(path,sha)=>read('contents/'+path+'?ref='+sha,true);
+ const obj=(path)=>raw(path,ref).then(x=>JSON.parse(new TextDecoder().decode(x)));
+ const [a,p]=await Promise.all([obj('state/latest.json'),obj('state/predictions.json')]);
+ const {target,last,cutoff}=pairTarget(a,p,now);
+ const [base,trans]=await Promise.all(PAIR_STUDIES.map(t=>pairFetchStudy(read,raw,t,ref,target,cutoff,now)));
+ if(base.f.history_sha256!==trans.f.history_sha256)throw Error('2研究の学習データが一致しません');
+ const rows=PAIR_ROWS.map(([label,x,y,z,free])=>{
+  const baseline=pairFormat(base.f.candidates?.[x],free);
+  if(baseline!==pairFormat(trans.f.candidates?.[x],free))throw Error('比較基準の候補が不一致です');
+  return {label,baseline,joint:pairFormat(base.f.candidates?.[y],free),transition:pairFormat(trans.f.candidates?.[z],free)};
+ });
+ return {target,last,cutoff,rows,committed:[base.committed,trans.committed],scored:[base.n,trans.n],checked:now};
+}
+function renderPairs(){
+ const root=$('pairForecast');if(!root)return;
+ const card=panel('N3｜2盤固定・1盤流し'),m=pairState;
+ card.append(el('p','盤の順は左・中央・右。流しの盤だけ0〜9に広げます。各組は研究候補で、表示順は順位ではありません。','muted'));
+ if(!m||!m.data||Date.now()>=m.data.cutoff||Date.now()-m.data.checked>5400000){
+  const reason=m?.data?'固定期限を経過、または取得から90分超。候補を表示しません。':m?.reason??'予想タブを開くと固定記録を照合します。';
+  card.append(el('p',reason,'warn'));
+ }else{
+  const d=m.data;
+  card.append(row('対象回','第'+d.target+'回'),row('学習最終回','第'+d.last+'回'),row('事前固定期限',jst(d.cutoff)),row('固定コミット',jst(Math.max(...d.committed))));
+  for(const z of d.rows){
+   const box=panel(z.label),detail=el('details');
+   box.append(el('strong',z.baseline,'accent'));
+   detail.append(el('summary','比較モデル'),row('同時頻度（研究）',z.joint),row('2盤遷移（研究）',z.transition));
+   box.append(detail);card.append(box);
+  }
+  for(let i=0;i<PAIR_STUDIES.length;i++)card.append(row(PAIR_STUDIES[i][2]+'の前向き評価',d.scored[i]===null?'未確認':d.scored[i]+' / 200回'));
+  card.append(el('p','2盤1組を固定した場合、均等・独立と仮定したランダム基準は1%。候補の表示は予測優位性の証明や購入の推奨ではありません。','muted'));
+ }
+ root.replaceChildren(card);
+}
+async function refreshPairs(){
+ const s=session;if(!s)return;
+ if(s.repo.toLowerCase()!==PAIR_REPO){pairState={reason:'このリポジトリでは2盤研究を利用できません。'};renderPairs();return}
+ const generation=++pairEpoch;pairState={reason:'期限前の固定候補を照合中…'};renderPairs();
+ try{
+  const data=await loadPairs((path,raw=false)=>request(s,path,raw));
+  if(validSession(s)&&generation===pairEpoch){pairState={data};renderPairs()}
+ }catch(e){if(validSession(s)&&generation===pairEpoch){pairState={reason:'当回の固定候補は未確認：'+String(e?.message??'取得失敗')};renderPairs()}}
+}
+
 function renderForecast(){
  const root=$('forecast');root.replaceChildren(el('h2','研究予想'));const p=view.predictions;
  root.append(el('p','GitHub保存済みの研究候補。購入推奨ではなく、予測優位性は未実証です。','muted'));
@@ -202,10 +306,18 @@ function apiDiagnosticCard(){
 }
 function renderRuns(){const root=$('runs');root.replaceChildren(apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
-$('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0)});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions')void refreshPairs()});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('sourceFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
 // Refresh while the authenticated app remains visible, never in the background.
 setInterval(()=>{if(!document.hidden&&session)refresh()},300000);
+setInterval(()=>{
+ const d=pairState?.data;
+ if(!document.hidden&&session&&!$('predictions').hidden&&d&&
+    (Date.now()>=d.cutoff||Date.now()-d.checked>5400000)){
+  pairState={reason:'固定期限を経過、または取得から90分超。候補を表示しません。'};
+  renderPairs();
+ }
+},30000);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
