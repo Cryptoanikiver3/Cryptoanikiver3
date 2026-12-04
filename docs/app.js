@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]},limit=24,imageURL=null;
+let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,errors:[]},limit=24,imageURL=null;
 const count=v=>Number.isFinite(v)?String(v):'未確認';
 const jst=v=>{const d=new Date(v??'');return Number.isFinite(+d)?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'}).format(d)+' JST':'未確認'};
 function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n}
@@ -26,10 +26,10 @@ async function refresh(){
  const ref=await readMainRef(s);
  if(!validSession(s))return;
  const saved=path=>file(s,path,ref);
- const jobs=[['audit',saved('state/latest.json')],['bank',saved('state/bank_ledger.json')],['captures',saved('physical/captures/index.json')],['validation',saved('reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',saved('state/pdca_audit/latest.json')],['predictions',saved('state/predictions.json')],['engine',saved('state/engine_latest.json')],['vision',saved('physical/vision/latest.json')],['physicalV3',saved('state/physical_v3_latest.json')],['integrated',saved('physical/vision/unified_image_content_audit.json')]];
+ const jobs=[['audit',saved('state/latest.json')],['bank',saved('state/bank_ledger.json')],['publishedBanks',readBankPublications(s,ref)],['captures',saved('physical/captures/index.json')],['validation',saved('reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',saved('state/pdca_audit/latest.json')],['predictions',saved('state/predictions.json')],['engine',saved('state/engine_latest.json')],['vision',saved('physical/vision/latest.json')],['physicalV3',saved('state/physical_v3_latest.json')],['integrated',saved('physical/vision/unified_image_content_audit.json')]];
  const results=await Promise.allSettled(jobs.map(x=>x[1]));
  if(!validSession(s))return;
- view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};
+ view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,errors:[]};
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
  const core=(view.runs?.workflow_runs??[]).find(isCoreRun);
  if(core?.status==='completed'&&core.conclusion==='success'&&Number.isSafeInteger(core.id)&&Number.isSafeInteger(core.run_attempt)&&!sameSavedRun(core)){
@@ -136,20 +136,70 @@ function galleryItems(){
  return [...a,...b].filter(x=>{if(seen.has(x.sha256))return false;seen.add(x.sha256);return true})
 }
 
+const BANK_PUB_DIR='state/bank_publication/';
+const BANK_PUB_FORMAT='n-bank-publication-receipt-v1';
+function bankEvidenceValid(rec,g,entry,now){
+ const stamp=Date.parse(rec?.observed_jst??'');
+ const iso=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00$/.test(s);
+ const path=BANK_PUB_DIR+'receipts/'+entry?.draw+'-'+g+'.json';
+ if(rec?.version!==BANK_PUB_FORMAT||rec.scope!=='publication_only_not_pdca_save_or_scoring'
+    ||rec.game!==Number(g)||!Number.isSafeInteger(rec.draw)||rec.draw<1||rec.draw!==entry?.draw
+    ||rec.date!==entry.date||entry.path!==path||!iso(rec.observed_jst)||rec.observed_jst.slice(0,10)!==rec.date
+    ||!Number.isFinite(stamp)||stamp>now+300000||!new RegExp('^[0-9]{'+g+'}$').test(rec.digits??'')
+    ||!Array.isArray(rec.evidence)||rec.evidence.length!==2)return false;
+ const banks={rakuten:'https://takarakuji.rakuten.co.jp/backnumber/bank/numbers'+g+'/',paypay:'https://www.japannetbank.co.jp/lottery/co/numbers'+g+'jnb.csv'};
+ if(new Set(rec.evidence.map(x=>x?.source)).size!==2)return false;
+ return rec.evidence.every(x=>{
+   const date=Date.parse(x?.fetched_jst??'');
+   return typeof x==='object'&&x!==null&&Object.hasOwn(banks,x.source)&&x.url===banks[x.source]&&x.draw===rec.draw&&x.game===rec.game
+     &&x.date===rec.date&&x.digits===rec.digits&&/^[a-f0-9]{64}$/.test(x.raw_sha256??'')
+     &&iso(x.fetched_jst)&&Number.isFinite(date)&&stamp-date>=0&&stamp-date<=120000;
+ });
+}
+async function readBankPublications(s,ref,now=Date.now()){
+ let index;
+ try{index=await file(s,BANK_PUB_DIR+'latest.json',ref);}
+ catch(e){if(e?.status===404)return {};throw e}
+ if(index?.version!=='n-bank-publication-index-v1'||!index.entries||typeof index.entries!=='object'
+    ||Object.keys(index.entries).some(x=>x!=='3'&&x!=='4'))throw Error('銀行先行結果の索引不正');
+ const all=await Promise.all(Object.entries(index.entries).map(async([g,m])=>{
+  try{
+   if(!Number.isSafeInteger(m?.draw)||m.draw<1||m.path!==BANK_PUB_DIR+'receipts/'+m.draw+'-'+g+'.json'
+      ||!/^[a-f0-9]{64}$/.test(m.sha256??''))return [g,null];
+   const data=await request(s,'contents/'+m.path+'?ref='+ref,true);
+   const buf=await globalThis.crypto.subtle.digest('SHA-256',data);
+   const actual=[...new Uint8Array(buf)].map(x=>x.toString(16).padStart(2,'0')).join('');
+   if(actual!==m.sha256)return [g,null];
+   const doc=JSON.parse(new TextDecoder().decode(data));
+   return [g,bankEvidenceValid(doc,g,m,now)?doc:null];
+  }catch{return [g,null]}
+ }));
+ return Object.fromEntries(all);
+}
+function publishedBankChoice(g,b,p){
+ const d=b?.latest?.[g],k=d+':'+g,r=b?.records?.[k];
+ const core=Number.isSafeInteger(d)&&r?.draw===d&&String(r?.game)===g&&typeof r?.digits==='string'&&r.digits.length===Number(g)&&/^[0-9]+$/.test(r.digits)&&!b?.conflicts?.[k]&&['bank_corroborated','bank_published'].includes(r.quality)?r:null;
+ if(!p)return {record:core,route:'core',conflict:false};
+ const old=b?.records?.[p.draw+':'+g];
+ if(b?.conflicts?.[p.draw+':'+g]||(old&&(old.digits!==p.digits||old.date!==p.date)))return {record:null,route:'conflict',conflict:true,draw:p.draw};
+ if(core&&core.draw>=p.draw&&core.quality==='bank_corroborated')return {record:core,route:'core',conflict:false};
+ return {record:{...p,sources:['rakuten','paypay'],quality:'bank_corroborated'},route:'independent',conflict:false};
+}
 function winningCard(){
  const card=panel('最新当せん番号');const b=view.bank,f=view.predictions?.current?.forecast;
  for(const g of ['3','4']){
-  const d=b?.latest?.[g],k=d+':'+g,r=b?.records?.[k];
-  const valid=Number.isInteger(d)&&r?.draw===d&&String(r?.game)===g&&typeof r?.digits==='string'&&r.digits.length===Number(g)&&/^[0-9]+$/.test(r.digits)&&!b?.conflicts?.[k]&&['bank_corroborated','bank_published'].includes(r.quality);
+  const choice=publishedBankChoice(g,b,view.publishedBanks?.[g]),r=choice.record,d=r?.draw,valid=!!r;
   const box=panel('ナンバーズ'+g);
-  box.append(el('strong',valid?r.digits:'未確認','accent'),row('抽せん回',valid?'第'+d+'回':'未確認'),row('抽せん日',valid?r.date:'未確認'),row('照合',valid?(r.quality==='bank_corroborated'?'銀行2経路照合':'銀行公表・単一経路'):'未取得・不一致'));
+  box.append(el('strong',valid?r.digits:'未確認','accent'),row('抽せん回',valid?'第'+d+'回':choice.conflict?'第'+choice.draw+'回（不一致）':'未確認'),row('抽せん日',valid?r.date:'未確認'),row('照合',valid?(choice.route==='independent'?'楽天・PayPay一致／先行反映':r.quality==='bank_corroborated'?'銀行2経路照合':'銀行公表・単一経路'):'未取得・不一致'));
   if(valid)box.append(row('公表元',(r.sources??[]).join(' / ')));
-  if(Number.isSafeInteger(f?.draw)&&f.draw>0&&Date.parse(f.cutoff_jst)<Date.now()&&!verifiedBankProgress(view.audit,b,f.draw,g)){
-   box.append(el('p','第'+f.draw+'回：'+(valid&&d===f.draw?'両行照合・研究保存待ち':'銀行結果の取得・反映待ち。上は前回までの保存値です。'),'warn'));
+  if(choice.route==='independent')box.append(row('両行の取得時刻',jst(r.observed_jst)),el('p','結果のみ先行反映。研究本体の保存・採点・予想更新とは別です。','muted'));
+  if(choice.conflict)box.append(el('p','保存済み資料と食い違うため、結果の表示を保留しています。','warn'));
+  if(Number.isSafeInteger(f?.draw)&&f.draw>0&&Date.parse(f.cutoff_jst)<Date.now()&&(!valid||d<f.draw)){
+   box.append(el('p','第'+f.draw+'回：銀行結果の取得・反映待ち。上は前回までの保存値です。','warn'));
   }
   card.append(box);
  }
- card.append(row('銀行データ更新',jst(b?.updated_jst)),el('p','銀行公表データ。みずほ銀行の直接照合は別管理。','muted'));
+ card.append(row('研究本体に保存済みの銀行データ',jst(b?.updated_jst)),el('p','銀行公表データ。みずほ銀行の直接照合は別管理。','muted'));
  return card;
 }
 function render(){
@@ -501,7 +551,7 @@ function apiDiagnosticCard(){
 }
 function renderRuns(){const root=$('runs');root.replaceChildren(apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=actionStatus(r);card.append(el('strong',r.name),el('p',status.text,status.ok?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json',await readMainRef(s));session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions'){void refreshPairs();void refreshRehearsal()}});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('sourceFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});

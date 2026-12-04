@@ -9,6 +9,10 @@ const assert=require('node:assert/strict');
  const image=fs.readFileSync('docs/icon-180.png');
  const sha=createHash('sha256').update(image).digest('hex');
  const forecast={draw:1235,generated_jst:'2026-01-01T01:00:00+09:00',cutoff_jst:'2026-01-01T17:30:00+09:00',training_draws:3,games:{'3':{candidates:['012','123']},'4':{candidates:['0012','1234']}}};
+ const sideStamp='2026-01-01T20:03:00+09:00', rPath='state/bank_publication/receipts/1235-3.json';
+ const rr={version:'n-bank-publication-receipt-v1',scope:'publication_only_not_pdca_save_or_scoring',draw:1235,game:3,date:'2026-01-01',digits:'034',observed_jst:sideStamp,evidence:['rakuten','paypay'].map(source=>({source,url:source==='rakuten'?'https://takarakuji.rakuten.co.jp/backnumber/bank/numbers3/':'https://www.japannetbank.co.jp/lottery/co/numbers3jnb.csv',draw:1235,game:3,date:'2026-01-01',digits:'034',raw_sha256:'1'.repeat(64),fetched_jst:sideStamp}))};
+ const rrRaw=JSON.stringify(rr);
+ const index={version:'n-bank-publication-index-v1',entries:{3:{draw:1235,date:'2026-01-01',path:rPath,sha256:createHash('sha256').update(rrRaw).digest('hex')}}};
  const fixture={
  'physical/vision/latest.json':{version:'vision-v1',counts:{images:48,wide:20,template_candidates:50,digit_labeled_candidates:5,abstain:90},physical_qualified:0,endpoint_comparisons:[],frames:[]},
  'state/engine_latest.json':{version:'pdca-v3-autonomous',updated_jst:new Date().toISOString(),policy_valid:true,games:{'3':{generation:1,active_model:'v12_mix',challenger_model:'v3:lag3:50:0.05',challenger_spec:{family:'lag3',window:50,weight:.05},n:0,required:200,decision:'collecting',challenger:{rate:null,hits:0,loss:null,board_rate:[]},challenger_ci95:[null,null],plan:{candidate_ranking:[{spec:{family:'lag3',window:50,weight:.05},mean_loss:6.90}],folds:[[6000,6059]]}},'4':{generation:2,active_model:'v12_mix',challenger_model:'v3:cross:50:0.15',n:20,required:200,decision:'collecting',challenger:{rate:.05,hits:1,loss:9.2,board_rate:[.1,.2,.1,.1]},challenger_ci95:[.001,.25]}}},
@@ -26,12 +30,16 @@ const assert=require('node:assert/strict');
  if(['state/latest.json','state/bank_ledger.json','physical/captures/index.json','state/pdca_audit/latest.json','state/engine_latest.json'].includes(p))assert.equal(u.searchParams.get('ref'),'b'.repeat(40));
  if(p==='physical/captures/demo.png')return route.fulfill({status:200,headers,body:image,contentType:'image/png'});
  if(u.pathname.endsWith('/actions/runs'))return route.fulfill({status:200,headers,json:{workflow_runs:[{name:'Test workflow',status:'completed',conclusion:'success',updated_at:'2026-01-01T00:00:00Z',html_url:'https://github.com/example/repo/actions/runs/1'}]}});
+ if(p==='state/bank_publication/latest.json'||p===rPath){
+   assert.equal(u.searchParams.get('ref'),'b'.repeat(40));
+   return route.fulfill({status:200,headers,body:p===rPath?rrRaw:JSON.stringify(index),contentType:'application/json'});
+ }
  if(fixture[p])return route.fulfill({status:200,headers,json:fixture[p]});
  return route.fulfill({status:404,headers});
  });
  await page.goto('http://127.0.0.1:8765/');
  await page.locator('#repo').fill('example/repo');await page.locator('#token').fill('synthetic-test-only');await page.getByRole('button',{name:'接続する'}).click();
- await page.locator('#summary .metric').first().waitFor();assert.match(await page.locator('#summary').innerText(),/履歴データ/);assert.match(await page.locator('#summary').innerText(),/PDCA-v3 Autonomous/);assert.match(await page.locator('#summary').innerText(),/第1世代/);assert.match(await page.locator('#summary').innerText(),/未評価/);
+ await page.locator('#summary .metric').first().waitFor();assert.match(await page.locator('#summary').innerText(),/履歴データ/);assert.match(await page.locator('#summary').innerText(),/034/);assert.match(await page.locator('#summary').innerText(),/楽天・PayPay一致／先行反映/);assert.match(await page.locator('#summary').innerText(),/研究本体の保存・採点・予想更新とは別/);assert.match(await page.locator('#summary').innerText(),/PDCA-v3 Autonomous/);assert.match(await page.locator('#summary').innerText(),/第1世代/);assert.match(await page.locator('#summary').innerText(),/未評価/);
  await page.locator('[data-tab=predictions]').click();assert.match(await page.locator('#forecast').innerText(),/第1235回/);assert.match(await page.locator('#forecast').innerText(),/0012/);assert.match(await page.locator('#forecast').innerText(),/999/);assert.match(await page.locator('#forecast').innerText(),/更新締切/);assert.match(await page.locator('#forecast').innerText(),/100.00%/);
  await page.locator('[data-tab=gallery]').click();
  await page.getByRole('link',{name:'公式ライブ中継・最新の録画を開く'}).waitFor();

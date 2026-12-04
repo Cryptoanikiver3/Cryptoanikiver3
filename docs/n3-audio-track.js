@@ -18,7 +18,7 @@
    const wake=context.resume();
    // Only a user-selected local media element is attached, never the microphone.
    if(!init)init=(async()=>{
-    await context.audioWorklet.addModule('n3-audio-worklet.js?v=3.17');
+    await context.audioWorklet.addModule('n3-audio-worklet.js?v=3.18');
     node=new AudioWorkletNode(context,'n3-audio-features', {numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[2]});
     boundVideo=v;
     source=context.createMediaElementSource(v);

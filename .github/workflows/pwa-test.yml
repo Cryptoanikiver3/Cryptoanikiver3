@@ -28,6 +28,7 @@ jobs:
           node --check docs/n3-audio-track.js
           node --check docs/n3-audio-worklet.js
           node tests/audio-sync.cjs
+          node tests/bank-publication.cjs
           python - <<'PY'
           import json,pathlib
           p=pathlib.Path('docs')
