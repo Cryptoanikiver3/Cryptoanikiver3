@@ -173,13 +173,19 @@ async function pairDigest(plan){
 function pairDate(value){
  return typeof value==='string'?Date.parse(value.replace(/\.(\d{3})\d+(?=Z$|[+-]\d{2}:\d{2}$)/,'.$1')):NaN;
 }
+function pairDisplayMode(cutoff,now){
+ if(!Number.isFinite(cutoff)||!Number.isFinite(now))return 'hidden';
+ if(now<cutoff)return 'live';
+ return rehearsalDate(now)===rehearsalDate(cutoff)?'archived':'hidden';
+}
 function pairTarget(a,p,now){
  const last=a?.latest_dual_bank?.['3'],current=p?.current?.forecast,target=last+1;
  if(!Number.isSafeInteger(last)||last<=0||a?.latest_bank?.['3']!==last||a?.bank_source_conflicts!==0||
     p?.latest_complete_draw!==last||p?.status!=='frozen_pre_draw'||current?.draw!==target||
     current?.training_last!==last||p?.current?.results?.['3']?.status!=='awaiting_result')throw Error('次回対象を照合できません');
  const cutoff=pairDate(current.cutoff_jst);
- if(!(now<cutoff))throw Error('事前固定期限を経過しました');
+ if(pairDisplayMode(cutoff,now)==='hidden')throw Error('当日または期限前の固定記録を確認できません');
+ if(current?.draw_date_estimate!==rehearsalDate(cutoff))throw Error('対象日と固定期限が一致しません');
  return {target,last,cutoff};
 }
 async function pairFetchStudy(read,raw,study,ref,target,cutoff,now){
@@ -222,15 +228,17 @@ function renderPairs(){
  const root=$('pairForecast');if(!root)return;
  const card=panel('N3｜2盤固定・1盤流し'),m=pairState;
  card.append(el('p','盤の順は左・中央・右。流しの盤だけ0〜9に広げます。各組は研究候補で、表示順は順位ではありません。','muted'));
- if(!m||!m.data||Date.now()>=m.data.cutoff||Date.now()-m.data.checked>5400000){
-  const reason=m?.data?'固定期限を経過、または取得から90分超。候補を表示しません。':m?.reason??'予想タブを開くと固定記録を照合します。';
+ const now=Date.now(),mode=m?.data?pairDisplayMode(m.data.cutoff,now):'hidden';
+ if(!m?.data||mode==='hidden'||now-m.data.checked>5400000){
+  const reason=m?.data?'当日の記録ではないか、最終照合から90分を超えました。固定記録は非表示です。':m?.reason??'予想タブを開くと固定記録を照合します。';
   card.append(el('p',reason,'warn'));
  }else{
   const d=m.data;
+  if(mode==='archived')card.append(el('p','固定済み・締切済み。以下は第'+d.target+'回の事前記録です。次回の予想ではありません。','warn'));
   card.append(row('対象回','第'+d.target+'回'),row('学習最終回','第'+d.last+'回'),row('事前固定期限',jst(d.cutoff)),row('固定コミット',jst(Math.max(...d.committed))));
   for(const z of d.rows){
    const box=panel(z.label),detail=el('details');
-   box.append(el('strong',z.baseline,'accent'));
+   box.append(el('strong',z.baseline,mode==='live'?'accent':'muted'));
    detail.append(el('summary','比較モデル'),row('同時頻度（研究）',z.joint),row('2盤遷移（研究）',z.transition));
    box.append(detail);card.append(box);
   }
@@ -242,11 +250,11 @@ function renderPairs(){
 async function refreshPairs(){
  const s=session;if(!s)return;
  if(s.repo.toLowerCase()!==PAIR_REPO){pairState={reason:'このリポジトリでは2盤研究を利用できません。'};renderPairs();return}
- const generation=++pairEpoch;pairState={reason:'期限前の固定候補を照合中…'};renderPairs();
+ const generation=++pairEpoch;pairState={reason:'固定記録を照合中…'};renderPairs();
  try{
   const data=await loadPairs((path,raw=false)=>request(s,path,raw));
   if(validSession(s)&&generation===pairEpoch){pairState={data};renderPairs()}
- }catch(e){if(validSession(s)&&generation===pairEpoch){pairState={reason:'当回の固定候補は未確認：'+String(e?.message??'取得失敗')};renderPairs()}}
+ }catch(e){if(validSession(s)&&generation===pairEpoch){pairState={reason:'当回の固定記録は未確認：'+String(e?.message??'取得失敗')};renderPairs()}}
 }
 
 
@@ -415,10 +423,10 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)r
 setInterval(()=>{if(!document.hidden&&session)refresh()},300000);
 setInterval(()=>{
  const d=pairState?.data;
- if(!document.hidden&&session&&!$('predictions').hidden&&d&&
-    (Date.now()>=d.cutoff||Date.now()-d.checked>5400000)){
-  pairState={reason:'固定期限を経過、または取得から90分超。候補を表示しません。'};
-  renderPairs();
+ if(!document.hidden&&session&&!$('predictions').hidden&&d){
+  const now=Date.now(),mode=pairDisplayMode(d.cutoff,now);
+  if(mode==='hidden'||now-d.checked>5400000){pairState={reason:'当日の有効な照合記録がありません。固定記録は非表示です。'};renderPairs()}
+  else if(mode!==pairDisplayMode(d.cutoff,d.checked)&&!$('pairForecast').textContent.includes('固定済み・締切済み'))renderPairs();
  }
 },30000);
 setInterval(()=>{
