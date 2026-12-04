@@ -176,31 +176,34 @@ async function readBankPublications(s,ref,now=Date.now()){
  }));
  return Object.fromEntries(all);
 }
-function publishedBankChoice(g,b,p){
- const d=b?.latest?.[g],k=d+':'+g,r=b?.records?.[k];
- const core=Number.isSafeInteger(d)&&r?.draw===d&&String(r?.game)===g&&typeof r?.digits==='string'&&r.digits.length===Number(g)&&/^[0-9]+$/.test(r.digits)&&!b?.conflicts?.[k]&&['bank_corroborated','bank_published'].includes(r.quality)?r:null;
- if(!p)return {record:core,route:'core',conflict:false};
- const old=b?.records?.[p.draw+':'+g];
- if(b?.conflicts?.[p.draw+':'+g]||(old&&(old.digits!==p.digits||old.date!==p.date)))return {record:null,route:'conflict',conflict:true,draw:p.draw};
- if(core&&core.draw>=p.draw&&core.quality==='bank_corroborated')return {record:core,route:'core',conflict:false};
- return {record:{...p,sources:['rakuten','paypay'],quality:'bank_corroborated'},route:'independent',conflict:false};
+const bankDayFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'});
+function bankResultDay(now){return bankDayFormat.format(new Date(now))}
+function publishedBankChoice(g,p,now){
+ // The independent receipt has already passed per-source checks and the pinned byte hash.
+ // Do not substitute the research ledger or a single-bank result, even when it looks newer.
+ if(p?.game!==Number(g))return {record:null,archive:null};
+ const today=bankResultDay(now);
+ return p.date===today?{record:p,archive:null}:{record:null,archive:p.date<today?p:null};
 }
-function winningCard(){
- const card=panel('最新当せん番号');const b=view.bank,f=view.predictions?.current?.forecast;
+function winningCard(now=Date.now()){
+ const card=panel('最新当せん番号');card.id='bank-result-card';card.dataset.jstDate=bankResultDay(now);
  for(const g of ['3','4']){
-  const choice=publishedBankChoice(g,b,view.publishedBanks?.[g]),r=choice.record,d=r?.draw,valid=!!r;
-  const box=panel('ナンバーズ'+g);
-  box.append(el('strong',valid?r.digits:'未確認','accent'),row('抽せん回',valid?'第'+d+'回':choice.conflict?'第'+choice.draw+'回（不一致）':'未確認'),row('抽せん日',valid?r.date:'未確認'),row('照合',valid?(choice.route==='independent'?'楽天・PayPay一致／先行反映':r.quality==='bank_corroborated'?'銀行2経路照合':'銀行公表・単一経路'):'未取得・不一致'));
-  if(valid)box.append(row('公表元',(r.sources??[]).join(' / ')));
-  if(choice.route==='independent')box.append(row('両行の取得時刻',jst(r.observed_jst)),el('p','結果のみ先行反映。研究本体の保存・採点・予想更新とは別です。','muted'));
-  if(choice.conflict)box.append(el('p','保存済み資料と食い違うため、結果の表示を保留しています。','warn'));
-  if(Number.isSafeInteger(f?.draw)&&f.draw>0&&Date.parse(f.cutoff_jst)<Date.now()&&(!valid||d<f.draw)){
-   box.append(el('p','第'+f.draw+'回：銀行結果の取得・反映待ち。上は前回までの保存値です。','warn'));
-  }
+  const {record:r,archive}=publishedBankChoice(g,view.publishedBanks?.[g],now);
+  const box=panel('ナンバーズ'+g);box.dataset.bankGame=g;
+  box.append(el('strong',r?r.digits:'当日未確認',r?'accent':'warn'),
+   row('抽せん回',r?'第'+r.draw+'回':'未確認'),
+   row('抽せん日',r?r.date:'未確認'),
+   row('照合',r?'楽天・PayPay一致／先行反映':'両行一致の新規記録なし'));
+  if(r)box.append(row('両行の取得時刻',jst(r.observed_jst)),
+   el('p','結果のみ先行反映。研究本体の保存・採点・予想更新とは別です。','muted'));
+  if(archive)box.append(row('過去の両行一致記録',archive.date+' 第'+archive.draw+'回 '+archive.digits));
   card.append(box);
  }
- card.append(row('研究本体に保存済みの銀行データ',jst(b?.updated_jst)),el('p','銀行公表データ。みずほ銀行の直接照合は別管理。','muted'));
  return card;
+}
+function refreshBankResultDay(){
+ const card=$('bank-result-card'),now=Date.now();
+ if(card&&card.dataset.jstDate!==bankResultDay(now))card.replaceWith(winningCard(now));
 }
 function render(){
  const a=view.audit,c=view.captures,p=a?.physical?.counts??{},last=c?.last_run,summary=$('summary');summary.replaceChildren();
@@ -554,7 +557,8 @@ $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)
 $('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions'){void refreshPairs();void refreshRehearsal()}});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('sourceFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshBankResultDay();if(session)refresh()}});
+setInterval(()=>{if(!document.hidden)refreshBankResultDay()},1000);
 // Refresh while the authenticated app remains visible, never in the background.
 setInterval(()=>{if(!document.hidden&&session)refresh()},300000);
 setInterval(()=>{
