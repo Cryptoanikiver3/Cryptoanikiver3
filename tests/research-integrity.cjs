@@ -1,0 +1,36 @@
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const js=fs.readFileSync('docs/app.js','utf8');
+const get=(a,b)=>js.slice(js.indexOf(a),js.indexOf(b));
+let fixture;
+if (process.argv[2]) fixture=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));
+const base={id:47309824841,workflow_id:437199657,path:'.github/workflows/github-native-research.yml',event:'schedule',run_attempt:1,status:'completed',conclusion:'success'};
+const noSave={jobs:[{name:'audit',run_id:base.id,run_attempt:1,steps:[{name:'Persist and read back research checkpoints and PDCA receipt',conclusion:'skipped'}]}]};
+const sha='a'.repeat(64), sha2='b'.repeat(64);
+const view={audit:{run_id:'47241908745'},engine:{run_id:'47241908745'},receipt:{run_id:'47241908745',attempt:'1',trigger:'push',record_type:'run_receipt',pipeline:'complete',same_run_all_checkpoints:true}};
+const c=vm.createContext({view});
+vm.runInContext(get('function isCoreRun','function healthCard')+';globalThis.f={isCoreRun,sameSavedRun,actionStatus,captureInventory,verifiedBankProgress}',c);
+const {isCoreRun,sameSavedRun,actionStatus,captureInventory,verifiedBankProgress}=c.f;
+const info={id:base.id,attempt:1,result:noSave};
+assert.ok(isCoreRun(base));
+assert.equal(actionStatus(base,info).text,'ジョブ終了・研究保存をスキップ');
+assert.equal(actionStatus(base,{...info,attempt:2}).text,'ジョブ成功・研究保存は未照合');
+assert.equal(actionStatus(base,{...info,id:123}).ok,false);
+assert.equal(actionStatus({...base,status:'queued'},info).text,'登録済み・開始待ち');
+assert.equal(sameSavedRun({...base,id:47241908745,event:'push'}),true);
+assert.equal(sameSavedRun({...base,id:47241908745,event:'schedule'}),false);
+assert.equal(sameSavedRun({...base,id:47241908745,event:'push',run_attempt:2}),false);
+view.receipt.gate='native_late_catchup';
+assert.equal(actionStatus({...base,id:47241908745,event:'push'}).text,'遅着補完・同じ実行の保存あり');
+assert.deepEqual({...captureInventory({last_run:{attempts:[{draw:7121}]},images:[{draw:7128,sha256:sha},{draw:7128,sha256:sha},{draw:7128,sha256:sha2},{draw:7129,sha256:'bad'}]})},{draw:7128,files:2});
+assert.equal(captureInventory({images:[]}),null);
+const bank={records:{'7129:3':{quality:'bank_corroborated'}}};
+assert.equal(verifiedBankProgress({latest_dual_bank:{3:7128}},bank,7129,'3'),false);
+assert.equal(verifiedBankProgress({latest_dual_bank:{3:7129}},bank,7129,'3'),true);
+assert.equal(verifiedBankProgress({latest_dual_bank:{3:7129}},{records:{'7129:3':{quality:'bank_published'}}},7129,'3'),false);
+if(fixture){
+ Object.assign(view,fixture.view);
+ assert.equal(actionStatus(fixture.run,{id:fixture.run.id,attempt:1,result:fixture.jobs}).text,'ジョブ終了・研究保存をスキップ');
+ assert.equal(sameSavedRun(fixture.run),false);
+ assert.deepEqual({...captureInventory(fixture.captures)},{draw:7128,files:12});
+}
+console.log('PASS: run identity, skipped save, capture inventory, bank freshness and conflict separation');

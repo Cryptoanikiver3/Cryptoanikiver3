@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]},limit=24,imageURL=null;
+let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]},limit=24,imageURL=null;
 const count=v=>Number.isFinite(v)?String(v):'未確認';
 const jst=v=>{const d=new Date(v??'');return Number.isFinite(+d)?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'}).format(d)+' JST':'未確認'};
 function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n}
@@ -21,12 +21,21 @@ function setBusy(on){busy=on;$('refresh').disabled=on||!session;$('connectForm')
 function showConnected(on){$('login').hidden=on;$('app').hidden=!on;$('nav').hidden=!on;$('refresh').disabled=!on||busy}
 async function refresh(){
  if(!session||busy)return;const s=session;setBusy(true);$('status').textContent='GitHubから読み取り中…';
- const jobs=[['audit',file(s,'state/latest.json')],['bank',file(s,'state/bank_ledger.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['predictions',file(s,'state/predictions.json')],['engine',file(s,'state/engine_latest.json')],['vision',file(s,'physical/vision/latest.json')],['physicalV3',file(s,'state/physical_v3_latest.json')],['integrated',file(s,'physical/vision/unified_image_content_audit.json')]];
+ const jobs=[['audit',file(s,'state/latest.json')],['bank',file(s,'state/bank_ledger.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',file(s,'state/pdca_audit/latest.json')],['predictions',file(s,'state/predictions.json')],['engine',file(s,'state/engine_latest.json')],['vision',file(s,'physical/vision/latest.json')],['physicalV3',file(s,'state/physical_v3_latest.json')],['integrated',file(s,'physical/vision/unified_image_content_audit.json')]];
  try{
  const results=await Promise.allSettled(jobs.map(x=>x[1]));
  if(!validSession(s))return;
- view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};
+ view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
+ const core=(view.runs?.workflow_runs??[]).find(isCoreRun);
+ if(core?.status==='completed'&&core.conclusion==='success'&&Number.isSafeInteger(core.id)&&Number.isSafeInteger(core.run_attempt)&&!sameSavedRun(core)){
+  const snapshot=view;
+  void request(s,'actions/runs/'+core.id+'/attempts/'+core.run_attempt+'/jobs?per_page=20').then(result=>{
+   if(!validSession(s)||view!==snapshot)return;
+   snapshot.coreJobs={id:core.id,attempt:core.run_attempt,result};
+   render();
+  }).catch(()=>{});
+ }
  $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
  $('connectedRepo').textContent=s.repo;render();
  if(!$('predictions').hidden){void refreshPairs();void refreshRehearsal();}
@@ -40,14 +49,43 @@ function decisionLabel(v){return ({collecting:'独立検証中',retain:'棄却�
 function progressLine(a,b,n,max){const p=el('progress');p.max=Number.isFinite(max)&&max>0?max:1;p.value=Number.isFinite(n)?Math.max(0,Math.min(p.max,n)):0;return add(el('div'),row(a,b),add(el('div',null,'bar'),p))}
 function modelName(s){return s==='v12_mix'?'V12 Mix':s??'未確認'}
 function candidateName(s){const f=({freq:'Frequency',ema:'EMA',transition:'Transition',lag2:'Lag2',lag3:'Lag3',cross:'Cross',difference:'Difference',mix:'Mix'})[s?.family];return f?f+' / '+s.window+'回 / '+percent(s.weight):'未確認'}
+function isCoreRun(r){return r?.workflow_id===437199657&&r?.path==='.github/workflows/github-native-research.yml'}
+function sameSavedRun(r,a=view.audit,e=view.engine,p=view.receipt){
+ const id=String(r?.id);
+ return Number.isSafeInteger(r?.id)&&Number.isSafeInteger(r?.run_attempt)&&['schedule','push','workflow_dispatch'].includes(r?.event)
+   &&p?.record_type==='run_receipt'&&p?.trigger===r.event&&String(p.attempt)===String(r.run_attempt)
+   &&p?.pipeline==='complete'&&p?.same_run_all_checkpoints===true&&[a,e,p].every(x=>String(x?.run_id)===id);
+}
+function actionStatus(r,jobInfo=view.coreJobs){
+ if(!r)return {text:'未取得',ok:false};
+ if(r.status!=='completed')return {text:r.status==='in_progress'?'ジョブ実行中':r.status==='queued'?'登録済み・開始待ち':String(r.status??'未確認'),ok:false};
+ if(!isCoreRun(r))return {text:String(r.conclusion??'未確定'),ok:r.conclusion==='success'};
+ if(r.conclusion!=='success')return {text:'研究ジョブ：'+String(r.conclusion??'未確定'),ok:false};
+ if(sameSavedRun(r))return {text:view.receipt.gate==='native_late_catchup'?'遅着補完・同じ実行の保存あり':'ジョブ成功・同じ実行の保存あり',ok:true};
+ const jobs=jobInfo?.id===r.id&&jobInfo?.attempt===r.run_attempt?jobInfo.result?.jobs:[];
+ const steps=Array.isArray(jobs)?jobs.filter(x=>x.run_id===r.id&&x.run_attempt===r.run_attempt&&x.name==='audit').flatMap(x=>x.steps??[]):[];
+ if(steps.some(x=>x.name==='Persist and read back research checkpoints and PDCA receipt'&&x.conclusion==='skipped')){
+  return {text:'ジョブ終了・研究保存をスキップ',ok:false};
+ }
+ return {text:'ジョブ成功・研究保存は未照合',ok:false};
+}
+function captureInventory(c){
+ const rows=Array.isArray(c?.images)?c.images.filter(x=>Number.isSafeInteger(x?.draw)&&x.draw>0&&/^[0-9a-f]{64}$/.test(x.sha256??'')):[];
+ const draw=rows.reduce((best,x)=>Math.max(best,x.draw),0);
+ return draw?{draw,files:new Set(rows.filter(x=>x.draw===draw).map(x=>x.sha256)).size}:null;
+}
+function verifiedBankProgress(a,b,d,g){
+ return Number.isSafeInteger(d)&&Number.isSafeInteger(a?.latest_dual_bank?.[g])&&a.latest_dual_bank[g]>=d&&b?.records?.[d+':'+g]?.quality==='bank_corroborated';
+}
 function healthCard(){
- const e=view.engine,p=view.physicalV3,run=(view.runs?.workflow_runs??[]).find(x=>x.name==='GitHub-native hourly research audit');
+ const e=view.engine,p=view.physicalV3,run=(view.runs?.workflow_runs??[]).find(isCoreRun);
  const card=panel('PDCA-v3 Autonomous');
  const age=Date.now()-Date.parse(e?.updated_jst??'');const stale=!Number.isFinite(age)||age>3*3600000||age< -300000;
  const valid=e?.version==='pdca-v3-autonomous'&&e?.policy_valid===true;
  const failure=run?.status==='completed'&&run?.conclusion!=='success';
- const state=!e?'研究状態未取得':!valid?'旧版・停止・方針未確認':failure?'最新研究実行に異常':stale?'研究更新の遅延・時刻未確認':run?.status==='in_progress'||run?.status==='queued'?'研究実行中':'最新保存状態を確認';
- card.append(el('p',state,valid&&!stale&&!failure?'accent':'warn'),row('研究更新',jst(e?.updated_jst)),row('定時起動予定','毎時34分 JST（18時台のみ03分）'),row('最新Actions',run?run.status==='completed'?(run.conclusion??'不明'):run.status:'未取得'),row('採用方針',valid?'有効':'未確認・停止'),row('物理予測適格',count(p?.predictive_eligible)));
+ const detail=actionStatus(run);
+ const state=!e?'研究状態未取得':!valid?'旧版・停止・方針未確認':failure?'最新研究実行に異常':detail.text.includes('スキップ')?'最新ジョブは研究保存をスキップ':stale?'研究更新の遅延・時刻未確認':run?.status==='in_progress'||run?.status==='queued'?'研究実行中':'最新保存状態を確認';
+ card.append(el('p',state,valid&&!stale&&!failure&&detail.ok?'accent':'warn'),row('研究更新',jst(e?.updated_jst)),row('定時起動予定','毎時34分 JST（18時台のみ03分）'),row('最新の研究ジョブ',detail.text),row('採用方針',valid?'有効':'未確認・停止'),row('物理予測適格',count(p?.predictive_eligible)));
  for(const g of ['3','4']){const x=e?.games?.[g];card.append(el('h3','N'+g+' ／ 第'+count(x?.generation)+'世代'),row('採用',modelName(x?.active_model)),row('挑戦',modelName(x?.challenger_model)),progressLine('独立検証',count(x?.n)+' / '+count(x?.required)+'回',x?.n,x?.required),row('挑戦モデル10候補一致率',percent(x?.challenger?.rate)),row('判定',decisionLabel(x?.decision)))}
  card.append(el('p','独立評価0回は未評価。実行成功や過去の診断値は当せん予測の実証ではありません。','muted'));return card;
 }
@@ -92,13 +130,16 @@ function galleryItems(){
 }
 
 function winningCard(){
- const card=panel('最新当せん番号');const b=view.bank;
+ const card=panel('最新当せん番号');const b=view.bank,f=view.predictions?.current?.forecast;
  for(const g of ['3','4']){
   const d=b?.latest?.[g],k=d+':'+g,r=b?.records?.[k];
   const valid=Number.isInteger(d)&&r?.draw===d&&String(r?.game)===g&&typeof r?.digits==='string'&&r.digits.length===Number(g)&&/^[0-9]+$/.test(r.digits)&&!b?.conflicts?.[k]&&['bank_corroborated','bank_published'].includes(r.quality);
   const box=panel('ナンバーズ'+g);
   box.append(el('strong',valid?r.digits:'未確認','accent'),row('抽せん回',valid?'第'+d+'回':'未確認'),row('抽せん日',valid?r.date:'未確認'),row('照合',valid?(r.quality==='bank_corroborated'?'銀行2経路照合':'銀行公表・単一経路'):'未取得・不一致'));
   if(valid)box.append(row('公表元',(r.sources??[]).join(' / ')));
+  if(Number.isSafeInteger(f?.draw)&&f.draw>0&&Date.parse(f.cutoff_jst)<Date.now()&&!verifiedBankProgress(view.audit,b,f.draw,g)){
+   box.append(el('p','第'+f.draw+'回：'+(valid&&d===f.draw?'両行照合・研究保存待ち':'銀行結果の取得・反映待ち。上は前回までの保存値です。'),'warn'));
+  }
   card.append(box);
  }
  card.append(row('銀行データ更新',jst(b?.updated_jst)),el('p','銀行公表データ。みずほ銀行の直接照合は別管理。','muted'));
@@ -106,11 +147,14 @@ function winningCard(){
 }
 function render(){
  const a=view.audit,c=view.captures,p=a?.physical?.counts??{},last=c?.last_run,summary=$('summary');summary.replaceChildren();
- const stamps=add(el('div',null,'panel'),el('span','N3 80%　/　N4 20%','pill'),el('p','監査：'+jst(a?.finished_jst),'statusline'),el('p','画像：'+jst(last?.finished_utc),'statusline'));
+ const inventory=captureInventory(c);
+ const stamps=add(el('div',null,'panel'),el('span','N3 80%　/　N4 20%','pill'),el('p','監査：'+jst(a?.finished_jst),'statusline'),el('p','最新の保存画像：'+(inventory?'第'+inventory.draw+'回 ／ '+inventory.files+'枚':'未確認'),'statusline'));
  add(summary,winningCard(),healthCard(),stamps,add(el('div',null,'grid'),metric('履歴データ',count(a?.history_pairs),'対象 2493回'),metric('保存画像',count(galleryItems().length),'統合デコード '+count(view.integrated?.decode_ok)),metric('履歴欠測',count(a?.history_missing),'公式未照合とは別'),metric('同期原因の証拠',a?count((p['3']?.cause_evidence??0)+(p['4']?.cause_evidence??0)):'未確認','物理実証のみ')));
- const verify=panel('公式照合・移管状況');add(verify,row('N3 公式一致',count(a?.official_matched?.['3'])+' / 2493'),row('N4 公式一致',count(a?.official_matched?.['4'])+' / 2493'),row('最新二次情報 N3',count(a?.secondary_latest?.latest?.['3'])),row('最新二次情報 N4',count(a?.secondary_latest?.latest?.['4'])),row('V23原本',view.integrated?.decode_ok>0?'画像・DB統合済み':a?.v23_original_recovered===true?'回収済み':'未確認'));
- for(const x of a?.attempts??[])verify.append(el('p',(x.name??'取得')+'：'+(x.status??'未確認')+' '+(x.error??x.reason??''),'warn'));
- for(const x of last?.attempts??[])verify.append(el('p','映像 第'+x.draw+'回：'+(x.status??'未確認')+' ／ '+count(x.saved)+'枚 '+(x.error??''),'muted'));
+ const verify=panel('銀行照合・画像保存');add(verify,row('N3 両行照合の最新回',Number.isSafeInteger(a?.latest_dual_bank?.['3'])?'第'+a.latest_dual_bank['3']+'回':'未確認'),row('N4 両行照合の最新回',Number.isSafeInteger(a?.latest_dual_bank?.['4'])?'第'+a.latest_dual_bank['4']+'回':'未確認'),row('最新二次情報 N3',count(a?.bank_results?.secondary_publications?.latest?.['3'])),row('最新二次情報 N4',count(a?.bank_results?.secondary_publications?.latest?.['4'])),row('V23原本',view.integrated?.decode_ok>0?'画像・DB統合済み':a?.v23_original_recovered===true?'回収済み':'未確認'));
+ const details=el('details');details.append(el('summary','取得・収集の詳細'));
+ for(const x of a?.bank_results?.attempts??[])details.append(el('p',(x.source??'取得')+' N'+x.game+'：'+(x.status??'未確認')+(Number.isSafeInteger(x.latest)?'（第'+x.latest+'回まで）':'')+' '+(x.error??''),x.status==='ok'?'muted':'warn'));
+ for(const x of last?.attempts??[])details.append(el('p','直近の収集処理（最新画像とは別） 第'+x.draw+'回：'+(x.status??'未確認')+' ／ '+count(x.saved)+'枚 '+(x.error??''),'muted'));
+ verify.append(details);
  for(const e of view.errors)verify.append(el('p',e,'warn'));summary.append(verify);
  const physical=$('physical');physical.replaceChildren(el('h2','物理観測'));
  for(const g of ['3','4']){const x=p[g]??{},card=panel('N'+g);for(const [label,key] of [['全盤通過候補','all_board_candidates'],['連続観測候補','continuous_candidates'],['物理適格','physically_qualified_pairs'],['同期原因の証拠','cause_evidence'],['要再確認','recheck']])card.append(row(label,count(x[key])));physical.append(card)}
@@ -448,9 +492,9 @@ function apiDiagnosticCard(){
  });
  return card;
 }
-function renderRuns(){const root=$('runs');root.replaceChildren(apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=r.status==='completed'?(r.conclusion??'未確定'):r.status;card.append(el('strong',r.name),el('p',status,status==='success'?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
+function renderRuns(){const root=$('runs');root.replaceChildren(apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=actionStatus(r);card.append(el('strong',r.name),el('p',status.text,status.ok?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json');session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions'){void refreshPairs();void refreshRehearsal()}});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('sourceFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session)refresh()});
