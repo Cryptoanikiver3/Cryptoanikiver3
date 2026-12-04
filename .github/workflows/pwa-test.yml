@@ -25,6 +25,9 @@ jobs:
           node tests/video-workbench.cjs
           node --check docs/n3-motion-app.js
           node tests/optical-motion.cjs
+          node --check docs/n3-audio-track.js
+          node --check docs/n3-audio-worklet.js
+          node tests/audio-sync.cjs
           python - <<'PY'
           import json,pathlib
           p=pathlib.Path('docs')

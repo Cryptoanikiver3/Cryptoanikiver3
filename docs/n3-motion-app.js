@@ -1,5 +1,6 @@
 'use strict';
 (()=>{
+ const av=globalThis.N3AudioTrack,audioCore=globalThis.N3AudioCore;
  const $=id=>document.getElementById(id),v=$('researchVideo'),core=globalThis.N3MotionCore;
  const shown=$('motionPreview'),panel=$('motionStatus');
  if(!v||!core||!shown)return;
@@ -39,16 +40,29 @@
   const c=r.arrow_candidate_intervals.length?'矢の領域で動きを検出（発射未確認）：'+r.arrow_candidate_intervals.map(w=>w.map(s=>s.toFixed(3)).join('〜')+' 秒').join('、'):'矢の発射時刻は未確認';
   return a+' ／ '+b+' ／ '+c;
  }
+ function audioText(x){
+  const vals={not_enabled:'音声照合はオフ',unsupported:'このブラウザーでは音声同期未対応',unsupported_or_decode_error:'音声処理の開始不可',visual_frames_discontinuous:'映像のフレームが連続せず同期不可',audio_video_clock_unverified:'音声と映像の時刻を照合できず',no_usable_audio:'使える音声がありません',no_distinct_transient:'明瞭な衝撃音候補なし',unavailable:'音声照合未確認'};
+  const format=v=>v.toFixed(3);
+  if(x.status!=='acoustic_candidates_only')return '音声：'+(vals[x.status]??vals.unavailable);
+  const rows=x.transient_candidates.map(o=>{
+   const detected=o.time_window_seconds.map(format).join('〜')+' 秒';
+   const overlapping=o.near_visual_motion?'（映像の動き候補と重なる）':'';
+   const distance=o.seconds_until_optical_stop_candidate?'、映像上の停止候補まで '+o.seconds_until_optical_stop_candidate.map(format).join('〜')+' 秒':'';
+   return detected+overlapping+distance;
+  });
+  return '音声の衝撃候補：'+rows.join(' ／ ')+'。発射・着弾・制動は未確定。';
+ }
  function stop(print){
   if(!active)return;
   const a=active;active=null;
-  clearTimeout(a.timer);
+  clearTimeout(a.timer);av?.stop(a);
   if(a.handle!==undefined)v.cancelVideoFrameCallback?.(a.handle);
   v.pause();$('motionRun').disabled=false;
   if(print){
    const result=core.result(a.points,a.steps,a.signal,a.bound);
-   report={version:'n3-local-optical-v1',stage:a.stage,board:a.board,draw:a.draw,calibration:a.calibration,identified_video_frame:'browser_presented_only',...result};
-   say(reportText(result));$('motionExport').disabled=false;
+   const acoustic=audioCore?.correlate({...a,visual:result,status:a.audioStatus});
+   report={version:'n3-local-optical-v1',audio:acoustic??null,stage:a.stage,board:a.board,draw:a.draw,calibration:a.calibration,identified_video_frame:'browser_presented_only',...result};
+   say(reportText(result)+(acoustic?' ／ '+audioText(acoustic):''));$('motionExport').disabled=false;
   }
  }
  function reset(){stop(false);ann=[];roi=[];shown.hidden=true;width=0;report=null;$('motionExport').disabled=true;say('動画を停止し、測りたい区間の先頭を表示してください。');}
@@ -96,7 +110,8 @@
   }
   const f=$('motionBound'),bound=f.value&&f.validity.valid?f.valueAsNumber:null;
   const n=$('videoDraw'),draw=n.value&&n.validity.valid?n.valueAsNumber:null;
-  const run={points:[],steps:[],signal:[],bound,stage,draw,board:$('motionBoard').value,calibration:{working_resolution:[width,height],annulus:board,arrow_box:arrow,independent_bound_degrees_per_frame:bound}};
+  const optIn=$('motionAudio').checked;
+  const run={points:[],steps:[],signal:[],anchors:[],offsets:[],audio:[],audioStatus:'unsupported',optIn,bound,stage,draw,board:$('motionBoard').value,calibration:{working_resolution:[width,height],annulus:board,arrow_box:arrow,independent_bound_degrees_per_frame:bound}};
   active=run;report=null;$('motionExport').disabled=true;$('motionRun').disabled=true;
   say('連続フレームを取得中。再生位置を動かさないでください。');
   let last=null,prevArrow=null;
@@ -117,11 +132,18 @@
     }
     if(arrow)arrowData=gray(px.getImageData(...arrow));
     if(run.points.length){run.steps.push(core.shift(last,sig));if(arrow)run.signal.push(core.arrowChange(prevArrow,arrowData));}
+    av?.observe(run,info);
     last=sig;prevArrow=arrowData;run.points.push({time:info.mediaTime,counter:info.presentedFrames});
     if(run.points.length>=180||info.mediaTime-run.points[0].time>=3){stop(true);return;}
     run.handle=v.requestVideoFrameCallback(receive);
    }catch{stop(false);say('フレームを読み取れなかったため、計測を保存しませんでした。');}
   };
+  if(optIn&&av&&v.playbackRate===1){
+   const setupTimer=setTimeout(()=>{if(active===run)av.stop(run);},2500);
+   try{run.audioStatus=await Promise.race([av.start(v,run),new Promise(resolve=>setTimeout(()=>resolve('unavailable'),2700))]);}
+   finally{clearTimeout(setupTimer);}
+  }
+  if(active!==run)return;
   run.timer=setTimeout(()=>{if(active===run)stop(true);},7000);
   run.handle=v.requestVideoFrameCallback(receive);
   try{await v.play();}catch{if(active===run){stop(false);say('動画を再生できませんでした。');}}
