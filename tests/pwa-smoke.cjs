@@ -48,7 +48,11 @@ const assert=require('node:assert/strict');
  assert.match(await page.locator('#videoPoints').innerText(),/左・中・右 0・不明・不明/);
  await page.locator('#videoStart').click();
  await page.locator('#researchVideo').evaluate(e=>{e.currentTime=1;});
- await page.waitForFunction(()=>document.querySelector('#researchVideo').readyState>=2&&!document.querySelector('#researchVideo').seeking);
+ for(let poll=0;poll<30;poll++){
+  if(await page.locator('#researchVideo').evaluate(e=>e.readyState>=2&&!e.seeking))break;
+  await new Promise(r=>setTimeout(r,50));
+ }
+ assert.equal(await page.locator('#researchVideo').evaluate(e=>e.readyState>=2&&!e.seeking),true);
  await page.locator('#videoEnd').click();
  await page.locator('#videoContinuity').check();
  await page.locator('#turnLeft').fill('1');
@@ -60,16 +64,20 @@ const assert=require('node:assert/strict');
  const memo=JSON.parse(fs.readFileSync(await downloaded.path(),'utf8'));
  assert.equal(memo.scope,'after_draw_local_review_only');assert.equal(memo.points[0].apex[0],'0');assert.equal(memo.estimate.kind,'user_counted_unverified');assert.ok(Math.abs(memo.estimate.rpm[0]-60/memo.interval.seconds)<1e-9);
  await page.locator('#researchVideo').evaluate(e=>{e.currentTime=0;});
- await page.waitForFunction(()=>document.querySelector('#researchVideo').readyState>=2&&!document.querySelector('#researchVideo').seeking);
+ for(let poll=0;poll<30;poll++){
+  if(await page.locator('#researchVideo').evaluate(e=>e.readyState>=2&&!e.seeking))break;
+  await new Promise(r=>setTimeout(r,50));
+ }
+ assert.equal(await page.locator('#researchVideo').evaluate(e=>e.readyState>=2&&!e.seeking),true);
  await page.locator('#motionCalibrate').click();
  await page.locator('#motionArrow').click();
  const rect=await page.locator('#motionPreview').boundingBox();
- await page.mouse.click(rect.x+rect.width*.15,rect.y+rect.height*.15);
- await page.mouse.click(rect.x+rect.width*.55,rect.y+rect.height*.55);
+ await page.locator('#motionPreview').click({position:{x:rect.width*.15,y:rect.height*.15}});
+ await page.locator('#motionPreview').click({position:{x:rect.width*.55,y:rect.height*.55}});
  await page.locator('#motionReviewed').check();
  await page.locator('#motionLED').check();
  await page.locator('#motionRun').click();
- await page.waitForFunction(()=>document.querySelector('#motionStatus').textContent.startsWith('取得 '));
+ await page.getByText(/^取得 /).waitFor();
  const obsDownload=page.waitForEvent('download');
  await page.locator('#motionExport').click();
  const optics=JSON.parse(fs.readFileSync(await (await obsDownload).path(),'utf8'));
