@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,errors:[]},limit=24,imageURL=null;
+let session=null,busy=false,epoch=0,view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,cutoverPilot:null,cutoverError:false,errors:[]},limit=24,imageURL=null;
 const count=v=>Number.isFinite(v)?String(v):'未確認';
 const jst=v=>{const d=new Date(v??'');return Number.isFinite(+d)?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'}).format(d)+' JST':'未確認'};
 function el(tag,value,cls){const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n}
@@ -26,11 +26,11 @@ async function refresh(){
  const ref=await readMainRef(s);
  if(!validSession(s))return;
  const saved=path=>file(s,path,ref);
- const jobs=[['audit',saved('state/latest.json')],['bank',saved('state/bank_ledger.json')],['publishedBanks',readBankPublications(s,ref)],['captures',saved('physical/captures/index.json')],['validation',saved('reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',saved('state/pdca_audit/latest.json')],['predictions',saved('state/predictions.json')],['engine',saved('state/engine_latest.json')],['vision',saved('physical/vision/latest.json')],['physicalV3',saved('state/physical_v3_latest.json')],['integrated',saved('physical/vision/unified_image_content_audit.json')]];
+ const jobs=[['audit',saved('state/latest.json')],['bank',saved('state/bank_ledger.json')],['publishedBanks',readBankPublications(s,ref)],['cutoverPilot',readCutoverPilot(s,ref)],['captures',saved('physical/captures/index.json')],['validation',saved('reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',saved('state/pdca_audit/latest.json')],['predictions',saved('state/predictions.json')],['engine',saved('state/engine_latest.json')],['vision',saved('physical/vision/latest.json')],['physicalV3',saved('state/physical_v3_latest.json')],['integrated',saved('physical/vision/unified_image_content_audit.json')]];
  const results=await Promise.allSettled(jobs.map(x=>x[1]));
  if(!validSession(s))return;
- view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,errors:[]};
- results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))});
+ view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,cutoverPilot:null,cutoverError:false,errors:[]};
+ results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else{if(k==='cutoverPilot')view.cutoverError=true;view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))}});
  const core=(view.runs?.workflow_runs??[]).find(isCoreRun);
  if(core?.status==='completed'&&core.conclusion==='success'&&Number.isSafeInteger(core.id)&&Number.isSafeInteger(core.run_attempt)&&!sameSavedRun(core)){
   const snapshot=view;
@@ -68,7 +68,7 @@ function actionStatus(r,jobInfo=view.coreJobs){
  if(r.status!=='completed')return {text:r.status==='in_progress'?'ジョブ実行中':r.status==='queued'?'登録済み・開始待ち':String(r.status??'未確認'),ok:false};
  if(!isCoreRun(r))return {text:String(r.conclusion??'未確定'),ok:r.conclusion==='success'};
  if(r.conclusion!=='success')return {text:'研究ジョブ：'+String(r.conclusion??'未確定'),ok:false};
- if(sameSavedRun(r))return {text:view.receipt.gate==='native_late_catchup'?'遅着補完・同じ実行の保存あり':'ジョブ成功・同じ実行の保存あり',ok:true};
+ if(sameSavedRun(r))return {text:r.event==='push'?'代替起動・同じ実行の保存あり':r.event==='workflow_dispatch'?'手動起動・同じ実行の保存あり':view.receipt.gate==='native_late_catchup'?'遅着補完・同じ実行の保存あり':'ジョブ成功・同じ実行の保存あり',ok:true};
  const jobs=jobInfo?.id===r.id&&jobInfo?.attempt===r.run_attempt?jobInfo.result?.jobs:[];
  const steps=Array.isArray(jobs)?jobs.filter(x=>x.run_id===r.id&&x.run_attempt===r.run_attempt&&x.name==='audit').flatMap(x=>x.steps??[]):[];
  if(steps.some(x=>x.name==='Persist and read back research checkpoints and PDCA receipt'&&x.conclusion==='skipped')){
@@ -76,6 +76,79 @@ function actionStatus(r,jobInfo=view.coreJobs){
  }
  return {text:'ジョブ成功・研究保存は未照合',ok:false};
 }
+const CUTOVER_DIR='state/core_cutover/pilot';
+const CUTOVER_CORE=['latest.json','engine_latest.json','autonomous_admission_latest.json','predictions.json'];
+function pilotDirectory(entries){
+ if(!Array.isArray(entries))throw Error('試運転の索引形式を確認できません');
+ const names=entries.filter(x=>x?.type==='dir').map(x=>x.name);
+ const scheduled=names.filter(n=>typeof n==='string'&&/^20[0-9]{6}T[0-9]{4}JST$/.test(n)).sort().at(-1);
+ return scheduled??names.filter(n=>typeof n==='string'&&/^manual-[1-9][0-9]{18}$/.test(n)).sort().at(-1)??null;
+}
+async function dataDigest(raw){
+ return [...new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',raw))].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function readCutoverPilot(s,ref){
+ if(s.repo.toLowerCase()!=='cryptoanikiver3/numbers-research')return null;
+ let entries;
+ try{entries=await request(s,'contents/'+CUTOVER_DIR+'?ref='+ref)}
+ catch(e){if(e?.status===404)return null;throw e}
+ const folder=pilotDirectory(entries);
+ if(!folder)return null;
+ const base=CUTOVER_DIR+'/'+folder+'/';
+ const model=await file(s,base+'manifest.json',ref);
+ const id=model?.run_id,slot=model?.scheduled_slot;
+ const manual=folder.startsWith('manual-');
+ if((manual&&(folder!=='manual-'+id||slot!=='manual-cutover-check'))||(!manual&&slot!==folder)
+    ||!/^[1-9][0-9]{18}$/.test(id??'')||model.scope!=='cutover_isolated_pilot_only'
+    ||model.production_saved!==false||model.native_continuity_credit!==false||model.new_actions_launched!==0
+    ||!Number.isFinite(model.seconds)||model.seconds<=0||model.seconds>120||model.fresh_banks!==true
+    ||!/^[a-f0-9]{40}$/.test(model.source_sha??'')||!Number.isFinite(Date.parse(model.bank_summary?.updated_jst??'')))
+   throw Error('試運転の同一性を確認できません');
+ if(!manual){
+  const iso=folder.slice(0,4)+'-'+folder.slice(4,6)+'-'+folder.slice(6,8)+'T'+folder.slice(9,11)+':'+folder.slice(11,13)+':00+09:00';
+  const delta=Number(BigInt(id)/1000000n)-Date.parse(iso);
+  if(!Number.isFinite(delta)||delta<0||delta>300000)throw Error('試運転の時刻と定時枠が一致しません');
+ }
+ const names=['receipt.json',...CUTOVER_CORE];
+ const raw=await Promise.all(names.map(n=>request(s,'contents/'+base+n+'?ref='+ref,true)));
+ const docs=raw.map(x=>JSON.parse(new TextDecoder().decode(x)));
+ const digests=await Promise.all(raw.map(dataDigest));
+ const receipt=docs[0];
+ if(receipt.trigger!=='offline_rehearsal'||receipt.gate!=='offline_only'||receipt.attempt!=='1'
+    ||receipt.source_sha!==model.source_sha||receipt.checkout_sha!==model.source_sha
+    ||receipt.pipeline!==model.pipeline||receipt.same_run_all_checkpoints!==true
+    ||docs.some(x=>String(x.run_id)!==id)||digests[0]!==model.receipt_sha256
+    ||CUTOVER_CORE.some((n,i)=>digests[i+1]!==model.checkpoint_sha256?.['state/'+n]
+                         ||digests[i+1]!==receipt.checkpoint_sha256?.['state/'+n]))
+   throw Error('試運転と保存のSHA-256が一致しません');
+ return {ref,id,slot,manual,seconds:model.seconds,finished:model.bank_summary.updated_jst,
+         held:['physical','independent','shadow'].filter(n=>receipt.stages?.[n]!=='success')};
+}
+function productionRoute(audit,receipt){
+ if(!audit?.run_id||String(audit.run_id)!==String(receipt?.run_id)
+    ||receipt.record_type!=='run_receipt')return '保存と照合を確認できません';
+ if(receipt.trigger==='push')return '単発の代替起動';
+ if(receipt.trigger==='workflow_dispatch')return '手動起動';
+ if(receipt.trigger==='schedule'&&receipt.gate==='native_late_catchup')return '遅着補完（定時成功とは別）';
+ if(receipt.trigger==='schedule'&&receipt.gate==='native_schedule')return 'GitHub定時経路の保存記録';
+ return '経路未確認';
+}
+function cutoverCard(){
+ const c=panel('研究の稼働・切替状況');
+ c.append(row('本番の最終保存',jst(view.audit?.finished_jst)),
+          row('本番保存の経路',productionRoute(view.audit,view.receipt)),
+          row('新経路の本番反映','まだ確認できていません'));
+ const p=view.cutoverPilot;
+ if(!p){c.append(row('新経路の分離試運転',view.cutoverError?'取得・照合できません':'保存記録なし／未取得'));return c}
+ c.append(row('新経路の分離試運転',p.manual?'手動試験：4ファイル照合済み':'定時試運転の記録：4ファイル照合済み'),
+          row('試運転の銀行取得時刻',jst(p.finished)),
+          row('試運転の処理時間',p.seconds.toFixed(2)+'秒'));
+ const stages={physical:'物理',independent:'独立検証',shadow:'比較研究'};
+ if(p.held.length)c.append(row('試運転で未実施',p.held.map(x=>stages[x]).join('・')));
+ c.append(el('p','試運転は本番保存、定時成功、予測精度には加算しません。','muted'));
+ return c;
+}
+
 function captureInventory(c){
  const rows=Array.isArray(c?.images)?c.images.filter(x=>Number.isSafeInteger(x?.draw)&&x.draw>0&&/^[0-9a-f]{64}$/.test(x.sha256??'')):[];
  const draw=rows.reduce((best,x)=>Math.max(best,x.draw),0);
@@ -209,7 +282,7 @@ function render(){
  const a=view.audit,c=view.captures,p=a?.physical?.counts??{},last=c?.last_run,summary=$('summary');summary.replaceChildren();
  const inventory=captureInventory(c);
  const stamps=add(el('div',null,'panel'),el('span','N3 80%　/　N4 20%','pill'),el('p','監査：'+jst(a?.finished_jst),'statusline'),el('p','最新の保存画像：'+(inventory?'第'+inventory.draw+'回 ／ '+inventory.files+'枚':'未確認'),'statusline'));
- add(summary,winningCard(),healthCard(),stamps,add(el('div',null,'grid'),metric('履歴データ',count(a?.history_pairs),'対象 2493回'),metric('保存画像',count(galleryItems().length),'統合デコード '+count(view.integrated?.decode_ok)),metric('履歴欠測',count(a?.history_missing),'公式未照合とは別'),metric('同期原因の証拠',a?count((p['3']?.cause_evidence??0)+(p['4']?.cause_evidence??0)):'未確認','物理実証のみ')));
+ add(summary,winningCard(),cutoverCard(),healthCard(),stamps,add(el('div',null,'grid'),metric('履歴データ',count(a?.history_pairs),'対象 2493回'),metric('保存画像',count(galleryItems().length),'統合デコード '+count(view.integrated?.decode_ok)),metric('履歴欠測',count(a?.history_missing),'公式未照合とは別'),metric('同期原因の証拠',a?count((p['3']?.cause_evidence??0)+(p['4']?.cause_evidence??0)):'未確認','物理実証のみ')));
  const verify=panel('銀行照合・画像保存');add(verify,row('N3 両行照合の最新回',Number.isSafeInteger(a?.latest_dual_bank?.['3'])?'第'+a.latest_dual_bank['3']+'回':'未確認'),row('N4 両行照合の最新回',Number.isSafeInteger(a?.latest_dual_bank?.['4'])?'第'+a.latest_dual_bank['4']+'回':'未確認'),row('最新二次情報 N3',count(a?.bank_results?.secondary_publications?.latest?.['3'])),row('最新二次情報 N4',count(a?.bank_results?.secondary_publications?.latest?.['4'])),row('V23原本',view.integrated?.decode_ok>0?'画像・DB統合済み':a?.v23_original_recovered===true?'回収済み':'未確認'));
  const details=el('details');details.append(el('summary','取得・収集の詳細'));
  for(const x of a?.bank_results?.attempts??[])details.append(el('p',(x.source??'取得')+' N'+x.game+'：'+(x.status??'未確認')+(Number.isSafeInteger(x.latest)?'（第'+x.latest+'回まで）':'')+' '+(x.error??''),x.status==='ok'?'muted':'warn'));
@@ -552,9 +625,9 @@ function apiDiagnosticCard(){
  });
  return card;
 }
-function renderRuns(){const root=$('runs');root.replaceChildren(apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=actionStatus(r);card.append(el('strong',r.name),el('p',status.text,status.ok?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
+function renderRuns(){const root=$('runs');root.replaceChildren(cutoverCard(),apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=actionStatus(r);card.append(el('strong',r.name),el('p',status.text,status.ok?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
 $('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json',await readMainRef(s));session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
-$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
+$('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,cutoverPilot:null,cutoverError:false,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions'){void refreshPairs();void refreshRehearsal()}});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('sourceFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshBankResultDay();if(session)refresh()}});

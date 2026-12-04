@@ -104,7 +104,7 @@ const assert=require('node:assert/strict');
  await page.locator('#videoClear').click();assert.equal(await page.locator('#researchVideo').getAttribute('src'),null);
  assert.match(await page.locator('#visionSummary').innerText(),/盤面照合候補/);await page.locator('.imageRow').first().click();await page.getByText('SHA-256一致',{exact:true}).waitFor();
  await page.locator('#close').click();await page.locator('#sourceFilter').selectOption('railway_v23');assert.equal(await page.locator('.imageRow').count(),1);assert.match(await page.locator('.imageRow').innerText(),/旧V23/);await page.locator('[data-tab=stats]').click();assert.match(await page.locator('#statistics').innerText(),/10.0%/);assert.match(await page.locator('#statistics').innerText(),/pdca-v3-autonomous/);assert.match(await page.locator('#statistics').innerText(),/20 \/ 200回/);assert.match(await page.locator('#statistics').innerText(),/5.00%/);assert.match(await page.locator('#statistics').innerText(),/N3第一目標10%/);assert.match(await page.locator('#statistics').innerText(),/物理予測適格/);
- await page.locator('[data-tab=logs]').click();await page.getByText('Test workflow',{exact:true}).waitFor();
+ await page.locator('[data-tab=logs]').click();await page.getByText('Test workflow',{exact:true}).waitFor();assert.match(await page.locator('#runs').innerText(),/新経路の本番反映[\s\S]*まだ確認できていません/);
  await page.locator('[data-tab=settings]').click();await page.locator('#disconnect').click();await page.locator('#login').waitFor();
  assert.equal(await page.locator('#token').inputValue(),'');assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
  console.log('PASS: mobile layout, read-only mock connection, image SHA-256, stats, Actions, disconnect, no web storage');

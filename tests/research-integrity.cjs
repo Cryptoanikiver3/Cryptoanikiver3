@@ -19,8 +19,9 @@ assert.equal(actionStatus({...base,status:'queued'},info).text,'登録済み・�
 assert.equal(sameSavedRun({...base,id:47241908745,event:'push'}),true);
 assert.equal(sameSavedRun({...base,id:47241908745,event:'schedule'}),false);
 assert.equal(sameSavedRun({...base,id:47241908745,event:'push',run_attempt:2}),false);
-view.receipt.gate='native_late_catchup';
-assert.equal(actionStatus({...base,id:47241908745,event:'push'}).text,'遅着補完・同じ実行の保存あり');
+assert.equal(actionStatus({...base,id:47241908745,event:'push'}).text,'代替起動・同じ実行の保存あり');
+view.receipt.gate='native_late_catchup';view.receipt.trigger='schedule';
+assert.equal(actionStatus({...base,id:47241908745,event:'schedule'}).text,'遅着補完・同じ実行の保存あり');
 assert.deepEqual({...captureInventory({last_run:{attempts:[{draw:7121}]},images:[{draw:7128,sha256:sha},{draw:7128,sha256:sha},{draw:7128,sha256:sha2},{draw:7129,sha256:'bad'}]})},{draw:7128,files:2});
 assert.equal(captureInventory({images:[]}),null);
 const bank={records:{'7129:3':{quality:'bank_corroborated'}}};

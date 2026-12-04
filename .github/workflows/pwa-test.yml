@@ -21,6 +21,7 @@ jobs:
           node tests/pair-archive.cjs
           node tests/primary-n3.cjs
           node tests/research-integrity.cjs
+          node tests/cutover-view.cjs
           node --check docs/video.js
           node tests/video-workbench.cjs
           node --check docs/n3-motion-app.js
