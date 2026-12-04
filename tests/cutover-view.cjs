@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {createHash,webcrypto}=require('node:crypto');
 const js=fs.readFileSync('docs/app.js','utf8');
-const ref='a'.repeat(40),commit='b'.repeat(40), id='1796400603742016702';
+const ref='a'.repeat(40),commit='b'.repeat(40), id='1796400600000000000';
 let dir='manual-'+id, bad=false, stale=false;
 const repo={repo:'Cryptoanikiver3/numbers-research'};
 const files=['latest.json','engine_latest.json','autonomous_admission_latest.json','predictions.json'];
