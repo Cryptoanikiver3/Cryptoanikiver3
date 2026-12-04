@@ -118,7 +118,7 @@
     if(arrow)arrowData=gray(px.getImageData(...arrow));
     if(run.points.length){run.steps.push(core.shift(last,sig));if(arrow)run.signal.push(core.arrowChange(prevArrow,arrowData));}
     last=sig;prevArrow=arrowData;run.points.push({time:info.mediaTime,counter:info.presentedFrames});
-    if(run.points.length>=120||info.mediaTime-run.points[0].time>=2){stop(true);return;}
+    if(run.points.length>=180||info.mediaTime-run.points[0].time>=3){stop(true);return;}
     run.handle=v.requestVideoFrameCallback(receive);
    }catch{stop(false);say('フレームを読み取れなかったため、計測を保存しませんでした。');}
   };
