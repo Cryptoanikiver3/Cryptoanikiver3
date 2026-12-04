@@ -23,6 +23,8 @@ jobs:
           node tests/research-integrity.cjs
           node --check docs/video.js
           node tests/video-workbench.cjs
+          node --check docs/n3-motion-app.js
+          node tests/optical-motion.cjs
           python - <<'PY'
           import json,pathlib
           p=pathlib.Path('docs')

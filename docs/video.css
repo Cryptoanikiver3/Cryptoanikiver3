@@ -8,3 +8,7 @@
 #videoWorkbench button{margin:.25rem 0}
 #videoMeasurement{display:block;margin:.65rem 0}
 #videoPoints{max-height:16rem;overflow:auto}
+
+#opticalDesk{margin:.8rem 0;overflow-wrap:anywhere}
+#motionPreview{width:100%;height:auto;cursor:crosshair;touch-action:manipulation;border:1px solid #314052;border-radius:.6rem}
+#motionPreview[hidden]{display:none}
