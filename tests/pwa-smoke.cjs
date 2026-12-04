@@ -46,7 +46,7 @@ const assert=require('node:assert/strict');
  assert.equal(await n3.locator('strong').first().innerText(),'034');
  assert.equal(await n4.locator('strong').first().innerText(),'当日未確認');
  await page.clock.setSystemTime(new Date('2026-01-02T00:00:01+09:00'));
- await page.waitForFunction(()=>document.querySelector('[data-bank-game="3"] strong')?.textContent==='当日未確認');
+ await n3.getByText('当日未確認',{exact:true}).waitFor();
  assert.match(await n3.innerText(),/過去の両行一致記録[\s\S]*034/);
  await page.clock.setSystemTime(new Date('2026-01-01T21:00:00+09:00'));
  await page.locator('[data-tab=predictions]').click();assert.match(await page.locator('#forecast').innerText(),/第1235回/);assert.match(await page.locator('#forecast').innerText(),/0012/);assert.match(await page.locator('#forecast').innerText(),/999/);assert.match(await page.locator('#forecast').innerText(),/更新締切/);assert.match(await page.locator('#forecast').innerText(),/100.00%/);
