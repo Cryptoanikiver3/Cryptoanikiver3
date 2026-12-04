@@ -225,6 +225,7 @@ async function loadPairs(read,now=Date.now()){
  return {target,last,cutoff,rows,committed:[base.committed,trans.committed],scored:[base.n,trans.n],checked:now};
 }
 function renderPairs(){
+ renderPrimaryForecast();
  const root=$('pairForecast');if(!root)return;
  const card=panel('N3｜2盤固定・1盤流し'),m=pairState;
  card.append(el('p','盤の順は左・中央・右。流しの盤だけ0〜9に広げます。各組は研究候補で、表示順は順位ではありません。','muted'));
@@ -312,10 +313,44 @@ async function loadRehearsal(read,now=Date.now()){
  const forecast=pairFormat(Array.from({length:10},(_,i)=>q[0]+i+q[1]),1);
  return {...slot,observed,committed,forecast,checked:now};
 }
+// Main card is only a display switch; immutable trial and rehearsal records are never rewritten.
+function primaryN3Choice(fixed,rehearsal,now){
+ const comma=value=>typeof value==='string'&&/^\d・流し・\d$/.test(value)?value.replaceAll('・',','):null;
+ const today=rehearsalDate(now),live=comma(rehearsal?.forecast);
+ if(live&&Number.isSafeInteger(rehearsal.target)&&rehearsal.date===today&&
+    now<rehearsal.cutoff&&now-rehearsal.checked>=0&&now-rehearsal.checked<90000)
+   return {mode:'rehearsal',value:live,draw:rehearsal.target,cutoff:rehearsal.cutoff,
+           observed:rehearsal.observed,committed:rehearsal.committed};
+ const prior=comma(fixed?.rows?.[1]?.baseline);
+ if(prior&&Number.isSafeInteger(fixed.target)&&now<fixed.cutoff&&rehearsalDate(fixed.cutoff)===today&&
+    now-fixed.checked>=0&&now-fixed.checked<=5400000&&(!rehearsal?.target||rehearsal.target===fixed.target))
+   return {mode:'fixed',value:prior,draw:fixed.target,cutoff:fixed.cutoff};
+ const close=Date.parse(today+'T18:20:00+09:00');
+ return {mode:now>=close?'closed':'waiting'};
+}
+function renderPrimaryForecast(){
+ const root=$('activeForecast');if(!root)return;
+ const info=primaryN3Choice(pairState?.data,rehearsalState,Date.now());
+ const card=panel('N3｜当日の予想');
+ if(info.mode==='rehearsal'||info.mode==='fixed'){
+  card.append(row('対象回','第'+info.draw+'回'),el('strong',info.value,'accent'));
+  if(info.mode==='rehearsal')card.append(row('根拠','当日リハーサル反映済み'),row('リハ取得',jst(info.observed)),
+    row('保存照合',jst(info.committed)),row('表示期限','18:20 JST'));
+  else card.append(row('根拠','リハ前の固定候補'),row('事前固定期限',jst(info.cutoff)),
+    el('p','当日のリハ記録が照合できたら、ここを自動で切り替えます。','muted'));
+ }else{
+  const msg=info.mode==='closed'?'18:20 JSTの締切後は当日の候補を表示しません。':
+    '当日のリハーサル記録を確認中です。照合できるまで新しい候補は表示しません。';
+  card.append(el('p',msg,'warn'));
+ }
+ card.append(el('p','順番は左・中央・右。中央の流しは0〜9。研究用で、優位性は未実証です。','muted'));
+ root.replaceChildren(card);
+}
 function renderRehearsal(){
+ renderPrimaryForecast();
  const root=$('rehearsalForecast');if(!root)return;
  const card=panel('N3｜左・右リハーサル研究');
- card.append(el('p','左・右を固定し中央を流す（10通り）。上の固定予想とは別の研究です。','muted'));
+ card.append(el('p','左・右を固定し中央を流す（10通り）。事前の固定候補は書き換えず、上段の当日表示だけを切り替えます。','muted'));
  const s=rehearsalState,n=Date.now();
  if(s?.target)card.append(row('対象','第'+s.target+'回'),row('研究の締切','18:20 JST'));
  if(s?.forecast&&n<s.cutoff&&n-s.checked<90000){
@@ -433,6 +468,6 @@ setInterval(()=>{
  if(document.hidden||!session||$('predictions').hidden)return;
  const now=Date.now(),dt=rehearsalDate(now),open=Date.parse(dt+'T17:40:00+09:00'),close=Date.parse(dt+'T18:20:00+09:00');
  if(now>=open&&now<close)void refreshRehearsal();
- else if(rehearsalState?.forecast)renderRehearsal();
+ else renderRehearsal();
 },45000);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});

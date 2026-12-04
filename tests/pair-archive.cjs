@@ -13,6 +13,7 @@ vm.runInContext(`
  function panel(t){return el('panel',t)}
  function row(a,b){return el('row',a+':'+b)}
  function jst(){return '__date'}
+ function renderPrimaryForecast(){}
  const root={replaceChildren(card){globalThis.output=card.textContent}}, $=()=>root, PAIR_STUDIES=[];
  let pairState={data:record};
  `+bounds('function pairDate(','async function pairFetchStudy(')+bounds('function rehearsalDate(','function rehearsalSlot(')+bounds('function renderPairs(','async function refreshPairs('),context);
