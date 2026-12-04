@@ -21,6 +21,8 @@ jobs:
           node tests/pair-archive.cjs
           node tests/primary-n3.cjs
           node tests/research-integrity.cjs
+          node --check docs/video.js
+          node tests/video-workbench.cjs
           python - <<'PY'
           import json,pathlib
           p=pathlib.Path('docs')

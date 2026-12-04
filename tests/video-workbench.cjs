@@ -1,0 +1,3 @@
+'use strict';const assert=require('node:assert/strict'),{interval,speeds,apex}=require('../docs/video.js');
+assert.equal(interval(1,2.5),1.5);assert.equal(interval(3,2),null);assert.equal(interval(null,2),null);assert.equal(interval(1,1.1),null);
+assert.deepEqual(speeds(2,[2,0,null],true),[60,0,null]);assert.equal(speeds(2,[2,1,3],false),null);assert.equal(speeds(0,[2,1,3],true),null);assert.equal(speeds(2,[null,null,null],true),null);assert.deepEqual(speeds(2,[NaN,10000,1],true),[null,null,30]);assert.equal(apex('0'),'0');assert.equal(apex('10'),null);assert.equal(apex(''),null);console.log('PASS: video interval, only observed turns, explicit unknowns');
