@@ -22,6 +22,8 @@ const assert=require('node:assert/strict');
  await page.route('https://api.github.com/**',async route=>{
  const u=new URL(route.request().url());assert.equal(route.request().method(),'GET');assert.equal(route.request().headers().authorization,'Bearer synthetic-test-only');
  const p=u.pathname.split('/contents/')[1];const headers={'Access-Control-Allow-Origin':'*'};
+ if(u.pathname.endsWith('/git/ref/heads/main'))return route.fulfill({status:200,headers,json:{object:{sha:'b'.repeat(40)}}});
+ if(['state/latest.json','state/bank_ledger.json','physical/captures/index.json','state/pdca_audit/latest.json','state/engine_latest.json'].includes(p))assert.equal(u.searchParams.get('ref'),'b'.repeat(40));
  if(p==='physical/captures/demo.png')return route.fulfill({status:200,headers,body:image,contentType:'image/png'});
  if(u.pathname.endsWith('/actions/runs'))return route.fulfill({status:200,headers,json:{workflow_runs:[{name:'Test workflow',status:'completed',conclusion:'success',updated_at:'2026-01-01T00:00:00Z',html_url:'https://github.com/example/repo/actions/runs/1'}]}});
  if(fixture[p])return route.fulfill({status:200,headers,json:fixture[p]});

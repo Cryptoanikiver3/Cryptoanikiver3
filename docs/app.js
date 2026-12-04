@@ -15,14 +15,18 @@ async function request(s,endpoint,raw=false){
  if(!res.ok)throw Object.assign(new Error(({401:'認証エラー（有効期限を確認）',403:'アクセス制限・権限不足',404:'未作成または権限不足',429:'API利用制限'})[res.status]??('HTTP '+res.status)),{status:res.status});
  return raw?res.arrayBuffer():res.json();
 }
-async function file(s,path){const r=await request(s,'contents/'+path+'?ref=main',true);return JSON.parse(new TextDecoder().decode(r))}
+async function file(s,path,ref='main'){const r=await request(s,'contents/'+path+'?ref='+ref,true);return JSON.parse(new TextDecoder().decode(r))}
+async function readMainRef(s){const meta=await request(s,'git/ref/heads/main');const sha=meta?.object?.sha;if(!/^[a-f0-9]{40}$/.test(sha??''))throw new Error('mainの保存版を確認できません');return sha}
 function validSession(s){return s===session}
 function setBusy(on){busy=on;$('refresh').disabled=on||!session;$('connectForm').querySelector('button').disabled=on}
 function showConnected(on){$('login').hidden=on;$('app').hidden=!on;$('nav').hidden=!on;$('refresh').disabled=!on||busy}
 async function refresh(){
  if(!session||busy)return;const s=session;setBusy(true);$('status').textContent='GitHubから読み取り中…';
- const jobs=[['audit',file(s,'state/latest.json')],['bank',file(s,'state/bank_ledger.json')],['captures',file(s,'physical/captures/index.json')],['validation',file(s,'reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',file(s,'state/pdca_audit/latest.json')],['predictions',file(s,'state/predictions.json')],['engine',file(s,'state/engine_latest.json')],['vision',file(s,'physical/vision/latest.json')],['physicalV3',file(s,'state/physical_v3_latest.json')],['integrated',file(s,'physical/vision/unified_image_content_audit.json')]];
  try{
+ const ref=await readMainRef(s);
+ if(!validSession(s))return;
+ const saved=path=>file(s,path,ref);
+ const jobs=[['audit',saved('state/latest.json')],['bank',saved('state/bank_ledger.json')],['captures',saved('physical/captures/index.json')],['validation',saved('reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',saved('state/pdca_audit/latest.json')],['predictions',saved('state/predictions.json')],['engine',saved('state/engine_latest.json')],['vision',saved('physical/vision/latest.json')],['physicalV3',saved('state/physical_v3_latest.json')],['integrated',saved('physical/vision/unified_image_content_audit.json')]];
  const results=await Promise.allSettled(jobs.map(x=>x[1]));
  if(!validSession(s))return;
  view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,errors:[]};
@@ -39,6 +43,9 @@ async function refresh(){
  $('status').textContent='最終取得 '+jst(new Date().toISOString())+(view.errors.length?' ／ 一部未取得':'');
  $('connectedRepo').textContent=s.repo;render();
  if(!$('predictions').hidden){void refreshPairs();void refreshRehearsal();}
+ }catch{
+  // Keep the previous coherent snapshot, but never label it as a fresh fetch.
+  if(validSession(s))$('status').textContent='最新保存版を確認できません。表示は前回取得分です。';
  }finally{if(validSession(s))setBusy(false)}
 }
 

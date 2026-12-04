@@ -20,6 +20,7 @@ jobs:
           node --check docs/sw.js
           node tests/pair-archive.cjs
           node tests/primary-n3.cjs
+          node tests/research-integrity.cjs
           python - <<'PY'
           import json,pathlib
           p=pathlib.Path('docs')
