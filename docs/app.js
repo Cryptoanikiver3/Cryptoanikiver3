@@ -21,15 +21,23 @@ function validSession(s){return s===session}
 function setBusy(on){busy=on;$('refresh').disabled=on||!session;$('connectForm').querySelector('button').disabled=on}
 function showConnected(on){$('login').hidden=on;$('app').hidden=!on;$('nav').hidden=!on;$('refresh').disabled=!on||busy}
 async function refresh(){
- if(!session||busy)return;const s=session;setBusy(true);$('status').textContent='GitHubから読み取り中…';
+ if(!session||busy)return;const s=session;let bankRefVerified=false;setBusy(true);$('status').textContent='GitHubから読み取り中…';
  try{
  const ref=await readMainRef(s);
  if(!validSession(s))return;
+ bankRefVerified=true;
+ const bankView=readBankPublications(s,ref).then(published=>({published,error:null}),
+  error=>({published:null,error:String(error?.message??'取得失敗')})).then(result=>{
+  if(validSession(s)){view.publishedBanks=result.published;paintBankPublication();}
+  return result;
+ });
  const saved=path=>file(s,path,ref);
- const jobs=[['audit',saved('state/latest.json')],['bank',saved('state/bank_ledger.json')],['publishedBanks',readBankPublications(s,ref)],['cutoverPilot',readCutoverPilot(s,ref)],['captures',saved('physical/captures/index.json')],['validation',saved('reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',saved('state/pdca_audit/latest.json')],['predictions',saved('state/predictions.json')],['engine',saved('state/engine_latest.json')],['vision',saved('physical/vision/latest.json')],['physicalV3',saved('state/physical_v3_latest.json')],['integrated',saved('physical/vision/unified_image_content_audit.json')]];
- const results=await Promise.allSettled(jobs.map(x=>x[1]));
+ const jobs=[['audit',saved('state/latest.json')],['bank',saved('state/bank_ledger.json')],['cutoverPilot',readCutoverPilot(s,ref)],['captures',saved('physical/captures/index.json')],['validation',saved('reports/full-history-validation-2026-12-02.json')],['runs',request(s,'actions/runs?per_page=25')],['receipt',saved('state/pdca_audit/latest.json')],['predictions',saved('state/predictions.json')],['engine',saved('state/engine_latest.json')],['vision',saved('physical/vision/latest.json')],['physicalV3',saved('state/physical_v3_latest.json')],['integrated',saved('physical/vision/unified_image_content_audit.json')]];
+ const [results,banks]=await Promise.all([Promise.allSettled(jobs.map(x=>x[1])),bankView]);
  if(!validSession(s))return;
  view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,cutoverPilot:null,cutoverError:false,errors:[]};
+ view.publishedBanks=banks.published;
+ if(banks.error)view.errors.push('publishedBanks：'+banks.error);
  results.forEach((r,i)=>{const k=jobs[i][0];if(r.status==='fulfilled')view[k]=r.value;else{if(k==='cutoverPilot')view.cutoverError=true;view.errors.push(k+'：'+String(r.reason?.message??'取得失敗'))}});
  const core=(view.runs?.workflow_runs??[]).find(isCoreRun);
  if(core?.status==='completed'&&core.conclusion==='success'&&Number.isSafeInteger(core.id)&&Number.isSafeInteger(core.run_attempt)&&!sameSavedRun(core)){
@@ -45,7 +53,12 @@ async function refresh(){
  if(!$('predictions').hidden){void refreshPairs();void refreshRehearsal();}
  }catch{
   // Keep the previous coherent snapshot, but never label it as a fresh fetch.
-  if(validSession(s))$('status').textContent='最新保存版を確認できません。表示は前回取得分です。';
+  if(validSession(s)){
+   if(!bankRefVerified){
+    view.publishedBanks=null;paintBankPublication();
+    $('status').textContent='最新保存版を確認できません。研究欄は前回取得分、当せん番号は未確認です。';
+   }else $('status').textContent='研究の表示を更新できません。銀行結果は別に確認します。';
+  }
  }finally{if(validSession(s))setBusy(false)}
 }
 
@@ -273,6 +286,11 @@ function winningCard(now=Date.now()){
   card.append(box);
  }
  return card;
+}
+function paintBankPublication(){
+ const card=$('bank-result-card');
+ if(card)card.replaceWith(winningCard());
+ else $('summary')?.prepend(winningCard());
 }
 function refreshBankResultDay(){
  const card=$('bank-result-card'),now=Date.now();
@@ -626,7 +644,7 @@ function apiDiagnosticCard(){
  return card;
 }
 function renderRuns(){const root=$('runs');root.replaceChildren(cutoverCard(),apiDiagnosticCard());for(const r of view.runs?.workflow_runs??[]){const card=el('div',null,'run');const status=actionStatus(r);card.append(el('strong',r.name),el('p',status.text,status.ok?'accent':'warn'),el('small',jst(r.updated_at)));if(/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+$/.test(r.html_url??''))card.append(el('br'),link('GitHubの実行ログ',r.html_url));root.append(card)}if(!(view.runs?.workflow_runs??[]).length)root.append(el('p','実行履歴未取得','muted'))}
-$('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await file(s,'state/latest.json',await readMainRef(s));session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
+$('connectForm').addEventListener('submit',async e=>{e.preventDefault();if(busy)return;const repo=$('repo').value.trim(),token=$('token').value.trim();if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!token){$('status').textContent='入力内容を確認してください';return}const s={repo,token};setBusy(true);$('status').textContent='接続確認中…';try{await readMainRef(s);session=s;$('token').value='';showConnected(true)}catch(e){$('status').textContent=e.message;return}finally{setBusy(false)}await refresh()});
 $('refresh').addEventListener('click',refresh);$('disconnect').addEventListener('click',()=>{session=null;epoch++;pairEpoch++;pairState=null;renderPairs();clearRehearsal();busy=false;view={audit:null,captures:null,validation:null,runs:null,receipt:null,coreJobs:null,predictions:null,engine:null,vision:null,physicalV3:null,integrated:null,bank:null,publishedBanks:null,cutoverPilot:null,cutoverError:false,errors:[]};if($('detail').open)$('detail').close();$('token').value='';render();showConnected(false);$('status').textContent='接続解除済み'});
 $('nav').addEventListener('click',e=>{const b=e.target.closest('button[data-tab]');if(!b)return;document.querySelectorAll('.screen').forEach(s=>s.hidden=s.id!==b.dataset.tab);document.querySelectorAll('nav button').forEach(n=>n.setAttribute('aria-pressed',String(n===b)));window.scrollTo(0,0);if(b.dataset.tab==='predictions'){void refreshPairs();void refreshRehearsal()}});
 $('drawFilter').addEventListener('change',()=>{limit=24;renderImages()});$('sourceFilter').addEventListener('change',()=>{limit=24;renderImages()});$('more').addEventListener('click',()=>{limit+=24;renderImages()});$('close').addEventListener('click',()=>$('detail').close());$('detail').addEventListener('close',()=>{epoch++;if(imageURL){URL.revokeObjectURL(imageURL);imageURL=null}});
